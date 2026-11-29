@@ -81,9 +81,9 @@ jobs:
         run: docker run --rm -v "$PWD/scripts:/s:ro" "$IMAGE" sh -c 'sh /s/install.sh && sh /s/install.sh && dromas version'
 
   macos:
-    # The Mac VM of ci.yml's test job, whose image has Homebrew. Its user is
-    # an administrator, as on a Mac its owner sets up.
-    runs-on: dromas-macos-26
+    # GitHub's hosted image has Homebrew, and its user is an administrator,
+    # as on a Mac its owner sets up.
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
