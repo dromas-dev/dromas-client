@@ -14,7 +14,7 @@
 # Dromas-Version (client.Version). Without it a binary names 0.0.0-devel, and
 # 0.0 in Dromas-Version, which any server's version floor refuses. A checkout needs its tags for the
 # pseudo-version to follow the last release (docker-publish.yml).
-FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie@sha256:f18c3d73a184fb0582828510722e723b63a93f7188d11dd223d9be6f6880e65d AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.4-trixie@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
@@ -27,7 +27,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 # Dependabot moves together.
 # Nothing runs in it but the binaries, as uid 65532; the CA bundle comes from
 # the build stage, for TLS to the server.
-FROM debian:13.7-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+FROM debian:13.8-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/dromas-echo /out/dromas /usr/local/bin/
 USER 65532:65532
