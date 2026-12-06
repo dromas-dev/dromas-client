@@ -43,14 +43,17 @@ func (b at) recv() drain {
 
 func (b at) now() int64 { return time.Now().Add(b.off).Unix() }
 
-// A mailbox whose clock is 5 minutes slow, or 5 fast, registers, renews, and
-// exchanges messages with a mailbox made that moment. One 5m1s slow, which a
+// A mailbox whose clock is 4m30s slow, or 4m30s fast, registers, renews, and
+// exchanges messages with a mailbox made that moment. One 5m30s slow, which a
 // server's pass check takes, stops at the server's first answer, by its own
 // check of that answer's Date (PROTOCOL.md §12.1), and is told what its clock
-// reads beside the server's word.
+// reads beside the server's word. The script reads date after the server
+// dated its answer, so each case stands off the edge by more than that time:
+// the edge to the second is the Go client's to hold, on a clock of its own
+// (client.TestAnAnswerDatedMoreThan5MinutesOffStopsTheCall).
 func TestScriptAtTheEdgesOfAClock(t *testing.T) {
 	w := newWorld(t)
-	for _, off := range []time.Duration{-protocol.PassSkew, protocol.PassSkew} {
+	for _, off := range []time.Duration{-(protocol.PassSkew - 30*time.Second), protocol.PassSkew - 30*time.Second} {
 		s := at{w.empty(), off}
 		s.must("dr_init")
 		s.addr = mustAddress(t, s.dir)
@@ -69,18 +72,18 @@ func TestScriptAtTheEdgesOfAClock(t *testing.T) {
 			t.Errorf("%v: its messages are read: %v", off, d)
 		}
 	}
-	slow := at{w.empty(), -(protocol.PassSkew + time.Second)}
+	slow := at{w.empty(), -(protocol.PassSkew + 30*time.Second)}
 	r := slow.sh("dr_init")
 	if r.rc == 0 || strings.Contains(r.err, "pass_expired") || !strings.Contains(r.err, "the server dates its answer 20") || strings.Contains(r.err, "has run out") ||
 		!regexp.MustCompile(`this machine's clock reads .*This client stops when its clock and its server's differ by more than 5 minutes, either way, and never sets its clock by a server's. Set this machine's clock from a time source you trust, not from the server`).MatchString(r.err) {
-		t.Errorf("a mailbox 5m1s slow: %v", r)
+		t.Errorf("a mailbox 5m30s slow: %v", r)
 	}
 	// Control: at a server whose answers carry no Date, which the script then
 	// does not check, the same clock registers: the server's pass check takes it.
 	w.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) { next.ServeHTTP(undated{w}, r) })
 	defer w.srv.SetMiddle(nil)
-	if r := (at{w.empty(), -(protocol.PassSkew + time.Second)}).sh("dr_init"); r.rc != 0 {
-		t.Errorf("a mailbox 5m1s slow, at a server whose answers carry no Date: %v", r)
+	if r := (at{w.empty(), -(protocol.PassSkew + 30*time.Second)}).sh("dr_init"); r.rc != 0 {
+		t.Errorf("a mailbox 5m30s slow, at a server whose answers carry no Date: %v", r)
 	}
 }
 
@@ -240,11 +243,11 @@ func TestScriptKeepsItsReplaySetByItsClock(t *testing.T) {
 	if d := q.recv(); d.rc != 0 || !slices.Equal(d.bodies(), []string{"pay invoice 7 once"}) {
 		t.Fatalf("the first delivery: %v", d)
 	}
-	if d := (at{q, protocol.PassSkew}).recv(); d.rc != 0 { // the TTL and a minute old by this clock, which the script runs at
+	if d := (at{q, protocol.PassSkew - 30*time.Second}).recv(); d.rc != 0 { // past the TTL by this clock, which the script runs at, off the edge as TestScriptAtTheEdgesOfAClock is
 		t.Fatalf("a drain 5 minutes fast: %v", d)
 	}
 	w.inject(q, oid, l, sig)
-	if d := (at{q, -protocol.PassSkew}).recv(); len(d.messages) != 0 || d.rc != 0 || !strings.Contains(q.read("seen"), oid+" ") {
+	if d := (at{q, -(protocol.PassSkew - 30*time.Second)}).recv(); len(d.messages) != 0 || d.rc != 0 || !strings.Contains(q.read("seen"), oid+" ") {
 		t.Errorf("the server's replay of it after the clock stepped back: %v", d)
 	}
 	seen := q.read("seen")
