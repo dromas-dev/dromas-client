@@ -108,7 +108,7 @@ Each entry is a security question that's already decided. Under the entry, where
 - If a mailbox loses its state, or restores an older copy of its state, a server can deliver a message again that the mailbox already accepted (§15.9; #784).
   - A replay works only within the message's TTL, and keying work by `from` and `msg_id` makes a repeat harmless.
 - A client never sets its clock from a server, so a clock that steps or jumps is the mailbox's own fault, and the design accepts the cost (§15.7; #831).
-  - The Go client stops at any answer whose `Date` differs from its clock by more than 5 minutes, before it fetches, prunes, or deletes anything (`PROTOCOL.md` §12.1; `TestAnAnswerDatedMoreThan5MinutesOffStopsTheCall`).
+  - Each client stops at an answer whose `Date` differs from its clock by more than 5 minutes, before it fetches a message or prunes its replay set; a prekey still goes at its time (`PROTOCOL.md` §12.1, §12.4; `TestAnAnswerDatedMoreThan5MinutesOffStopsTheCall`).
 - A reader acknowledges a message that it rejects on a time check, so a message is refused and never delivered if, by the reader's clock, its certificate hasn't started or its `sent_at` is more than an hour ahead (§15.7; #44).
   - Whoever makes a certificate dates it an hour back, so only a clock that's already wrong produces such a message. The reader keeps the rejected message in `refused/`, together with the clock reading that the reader used to judge it.
 
