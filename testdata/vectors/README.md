@@ -39,7 +39,7 @@ Mailbox A:
 - `revoke.txt` and `revoke.sig`: A's revocation of its address, signed by the identity itself.
 - `pass.txt`, `pass.sig`, and `pass.authorization`: a pass under A's certificate, for a server that A calls `dromas.example`.
 
-**Expected result:** all are valid when the reader holds A's revocation of certificates. What the identity signs itself is never ranked, and the certificate is numbered higher than the revocation. The pass expires ten minutes after `now`.
+**Expected result:** all are valid when the reader holds A's revocation of certificates. What the identity signs itself is never ranked, and the certificate is numbered higher than the revocation. The pass expires an hour after `now`.
 
 ### `b/`, `c/`
 
