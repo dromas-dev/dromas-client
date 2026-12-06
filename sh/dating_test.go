@@ -118,106 +118,120 @@ func staleProblem(w http.ResponseWriter) {
 // The script reading a Go sender's retry that the server stretched past the
 // outbox's TTL (59s on the mailbox read, 59s on a post answered 409
 // prekey_superseded), with every pass one an honest server takes: the script's
-// clock 5m fast at the drain that prunes, then 9m59s slow a second later.
+// clock 5m fast at the drain that prunes, then a second later 5m slow, the
+// most its check of each answer's Date lets it run at, or 59m59s slow, the
+// most an honest server's pass check takes. At 5m slow it reads the retry and
+// drops it by its msg_id. At 59m59s slow, an hour and more after the prune,
+// the first copy's line is pruned, and the script stops at the answer's Date
+// (PROTOCOL.md §12.1) before it reads the retry.
 func TestTheScriptTakesAStretchedRetryAtHonestClocks(t *testing.T) {
 	t.Parallel()
 	need(t, append(scriptTools, "curl")...)
-	ctx := context.Background()
 	for _, stretch := range []bool{true, false} {
-		name := "stretched"
-		if !stretch {
-			name = "control: not stretched"
+		for _, slow := range []time.Duration{protocol.PassSkew, time.Hour - time.Second} {
+			name := "stretched"
+			if !stretch {
+				name = "control: not stretched"
+			}
+			t.Run(fmt.Sprintf("%s, %v slow", name, slow), func(t *testing.T) { scriptTakesAStretchedRetry(t, stretch, slow) })
 		}
-		t.Run(name, func(t *testing.T) {
-			clk := &frozen{base: time.Now().UTC().Truncate(time.Second)}
-			srv := fakeserver.New(t, clk.Now)
-			dir := t.TempDir()
-			sh := func(at time.Duration, cmd string) (string, error) {
-				return bash(t, []string{"DR_HOME=" + dir, "DR_SERVER_URL=" + srv.URL}, clk.igNow(at)+cmd)
+	}
+}
+
+func scriptTakesAStretchedRetry(t *testing.T, stretch bool, slow time.Duration) {
+	ctx := context.Background()
+	clk := &frozen{base: time.Now().UTC().Truncate(time.Second)}
+	srv := fakeserver.New(t, clk.Now)
+	dir := t.TempDir()
+	sh := func(at time.Duration, cmd string) (string, error) {
+		return bash(t, []string{"DR_HOME=" + dir, "DR_SERVER_URL=" + srv.URL}, clk.igNow(at)+cmd)
+	}
+	if _, err := sh(0, "dr_init"); err != nil {
+		t.Fatal(err)
+	}
+	to := mustAddress(t, dir)
+	s, err := client.Init(ctx, t.TempDir(), client.Options{Base: srv.URL, Now: clk.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mailbox := "/v1/" + to.String()
+	var retry []byte
+	var phase atomic.Value
+	phase.Store("lose")
+	posts, reads := 0, 0
+	srv.SetMiddle(func(w http.ResponseWriter, q *http.Request, next http.Handler) {
+		p := phase.Load()
+		switch {
+		case q.Method == http.MethodPost && q.URL.Path == mailbox+"/messages" && p == "lose":
+			next.ServeHTTP(httptest.NewRecorder(), q)
+			http.Error(w, "lost", http.StatusServiceUnavailable)
+			return
+		case q.Method == http.MethodGet && q.URL.Path == mailbox && p == "keep" && stretch:
+			reads++
+			if reads == 1 {
+				clk.Set(time.Duration(clk.off.Load()) + 59*time.Second)
 			}
-			if _, err := sh(0, "dr_init"); err != nil {
-				t.Fatal(err)
+		case q.Method == http.MethodPost && q.URL.Path == mailbox+"/messages" && p == "keep":
+			posts++
+			if stretch && posts == 1 {
+				clk.Set(time.Duration(clk.off.Load()) + 59*time.Second)
+				staleProblem(w)
+				return
 			}
-			to := mustAddress(t, dir)
-			s, err := client.Init(ctx, t.TempDir(), client.Options{Base: srv.URL, Now: clk.Now})
-			if err != nil {
-				t.Fatal(err)
-			}
-			mailbox := "/v1/" + to.String()
-			var retry []byte
-			var phase atomic.Value
-			phase.Store("lose")
-			posts, reads := 0, 0
-			srv.SetMiddle(func(w http.ResponseWriter, q *http.Request, next http.Handler) {
-				p := phase.Load()
-				switch {
-				case q.Method == http.MethodPost && q.URL.Path == mailbox+"/messages" && p == "lose":
-					next.ServeHTTP(httptest.NewRecorder(), q)
-					http.Error(w, "lost", http.StatusServiceUnavailable)
-					return
-				case q.Method == http.MethodGet && q.URL.Path == mailbox && p == "keep" && stretch:
-					reads++
-					if reads == 1 {
-						clk.Set(time.Duration(clk.off.Load()) + 59*time.Second)
-					}
-				case q.Method == http.MethodPost && q.URL.Path == mailbox+"/messages" && p == "keep":
-					posts++
-					if stretch && posts == 1 {
-						clk.Set(time.Duration(clk.off.Load()) + 59*time.Second)
-						staleProblem(w)
-						return
-					}
-					retry, _ = io.ReadAll(q.Body)
-					http.Error(w, "down", http.StatusServiceUnavailable)
-					return
-				}
-				next.ServeHTTP(w, q)
-			})
-			if _, err := s.Send(ctx, to, "pay invoice 15 once"); err == nil {
-				t.Fatal("the answer came")
-			}
-			if out, err := sh(0, "dr_recv"); err != nil || !strings.Contains(out, `"type":"message"`) {
-				t.Fatalf("the first copy: %q, %v", out, err)
-			}
-			clk.Set(protocol.TTL - 2*time.Hour)
-			if _, err := sh(protocol.TTL-2*time.Hour, "dr_rekey"); err != nil {
-				t.Fatal(err)
-			}
-			clk.Set(protocol.TTL - time.Hour)
-			if _, err := s.Receive(ctx); err != nil {
-				t.Fatal(err)
-			}
-			clk.Set(protocol.TTL)
-			phase.Store("keep")
-			_, err = s.Flush(ctx)
-			phase.Store("")
-			if retry == nil {
-				if stretch {
-					t.Logf("no retry was posted: %v", err)
-					return
-				}
-				t.Fatalf("the retry at W+TTL: %v", err)
-			}
-			clk.Set(2*protocol.TTL - 2*time.Hour)
-			if _, err := sh(2*protocol.TTL-2*time.Hour, "dr_rekey"); err != nil {
-				t.Fatal(err)
-			}
-			server := 2*protocol.TTL + 10*time.Minute + time.Second
-			clk.Set(server)
-			out, err := sh(server+5*time.Minute, "dr_recv")
-			if err != nil {
-				t.Fatalf("dr_recv 5 minutes fast: %q, %v", out, err)
-			}
-			server += time.Second
-			clk.Set(server)
-			id := sha256.Sum256(retry)
-			srv.Inject(to, hex.EncodeToString(id[:]), retry)
-			out, err = sh(server-(9*time.Minute+59*time.Second), "dr_recv")
-			t.Logf("W %d; the retry, the script 9m59s slow: %q, %v", clk.base.Unix(), out, err)
-			if strings.Contains(out, `"type":"message"`) {
-				t.Error("the script delivered a message already delivered, at clocks an honest server takes")
-			}
-		})
+			retry, _ = io.ReadAll(q.Body)
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		next.ServeHTTP(w, q)
+	})
+	if _, err := s.Send(ctx, to, "pay invoice 15 once"); err == nil {
+		t.Fatal("the answer came")
+	}
+	if out, err := sh(0, "dr_recv"); err != nil || !strings.Contains(out, `"type":"message"`) {
+		t.Fatalf("the first copy: %q, %v", out, err)
+	}
+	clk.Set(protocol.TTL - 2*time.Hour)
+	if _, err := sh(protocol.TTL-2*time.Hour, "dr_rekey"); err != nil {
+		t.Fatal(err)
+	}
+	clk.Set(protocol.TTL - time.Hour)
+	if _, err := s.Receive(ctx); err != nil {
+		t.Fatal(err)
+	}
+	clk.Set(protocol.TTL)
+	phase.Store("keep")
+	_, err = s.Flush(ctx)
+	phase.Store("")
+	if retry == nil {
+		if stretch {
+			t.Logf("no retry was posted: %v", err)
+			return
+		}
+		t.Fatalf("the retry at W+TTL: %v", err)
+	}
+	clk.Set(2*protocol.TTL - 2*time.Hour)
+	if _, err := sh(2*protocol.TTL-2*time.Hour, "dr_rekey"); err != nil {
+		t.Fatal(err)
+	}
+	// The drain that prunes, at a time whose reading 5m fast puts the
+	// replay a second later in the retry's life by the reading slow.
+	server := 2*protocol.TTL + slow + 2*time.Second - protocol.PassSkew
+	clk.Set(server)
+	out, err := sh(server+5*time.Minute, "dr_recv")
+	if err != nil {
+		t.Fatalf("dr_recv 5 minutes fast: %q, %v", out, err)
+	}
+	server += time.Second
+	clk.Set(server)
+	id := sha256.Sum256(retry)
+	srv.Inject(to, hex.EncodeToString(id[:]), retry)
+	out, err = sh(server-slow, "dr_recv")
+	t.Logf("W %d; the retry, the script %v slow: %q, %v", clk.base.Unix(), slow, out, err)
+	if strings.Contains(out, `"type":"message"`) {
+		t.Error("the script delivered a message already delivered, at clocks an honest server takes")
+	}
+	if stopped := err != nil && strings.Contains(err.Error(), "This client stops when its clock and its server's differ by more than 5 minutes"); stopped != (slow > protocol.PassSkew) {
+		t.Errorf("the script %v slow: stopped at the answer's Date: %v, want %v", slow, stopped, slow > protocol.PassSkew)
 	}
 }
 
