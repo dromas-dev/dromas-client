@@ -393,8 +393,10 @@ func (b *Mailbox) drainPages(ctx context.Context, asked *lookups, res *Result) e
 		list = answer.list
 		if page == 0 {
 			// Pruned only once the server has answered the list, by the clock
-			// read then: a clock far off is stopped at its pass first
-			// (PROTOCOL.md §12.4, §15.7).
+			// read then: a clock more than PassSkew off the server's Date is
+			// stopped at that answer first (exchange), and at a server that
+			// sends no Date, a clock far off at its pass (PROTOCOL.md §12.1,
+			// §12.4, §15.7).
 			res.listedAt = answer.at
 			if err := b.pruneSeen(res.listedAt); err != nil {
 				return err

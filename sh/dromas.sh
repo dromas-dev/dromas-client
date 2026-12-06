@@ -633,7 +633,7 @@ dr_drain(){ # lists the oldest page, fetches and acks it, and lists again while 
   while :; do
     [ $((lists += 1)) -le 100 ] || { dr_out more --arg detail "this run stopped at the most one drain takes: run recv again for the rest, which is still on the server"; return 0; }
     dr_owner GET "/v1/$B/messages" > "$DR/list.json" || { dr_own; return 1; }
-    [ "$lists" -gt 1 ] || { at=$(dr_now) && dr_forget "$at"; } || return 1      # the replay set pruned only once the server has answered the list, by the clock read then: a clock more than 5 minutes ahead, or 60 or more behind, is stopped at its pass first
+    [ "$lists" -gt 1 ] || { at=$(dr_now) && dr_forget "$at"; } || return 1      # the replay set pruned only once the server has answered the list, by the clock read then: a clock more than 5 minutes off the server's Date is stopped at that answer first (dr_datecheck), and at a server that sends no Date, one more than 5 minutes ahead, or 60 or more behind, at its pass
     dr_shape "$DR/list.json" list && n=$(jq -r '.messages | length' "$DR/list.json") || { dr_err "the server's list of messages is not one this client reads: the messages stay on the server"; return 1; }
     for ((i = 0; i < n; i++)); do
       id=$(jq -r --argjson i "$i" '.messages[$i].id | strings | select(test("\\A[0-9a-f]{64}\\z"))' "$DR/list.json") && dr_hex "$id" || continue      # tested in jq: $(…) drops trailing LFs and every NUL
