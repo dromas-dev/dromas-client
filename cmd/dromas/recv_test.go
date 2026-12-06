@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -307,9 +308,11 @@ func TestRecvEndsOnAFolderNotMounted(t *testing.T) {
 
 // fastMailbox is a mailbox on a server in memory, the commands' environment
 // set to it, and the options its commands run with: its clock 10 minutes
-// ahead of the server's, so the server refuses each pass it signs as
-// pass_expired (PROTOCOL.md §8).
-func fastMailbox(t *testing.T) client.Options {
+// ahead of the server's. Where the server dates its answers, the mailbox stops
+// at each one by its own check of that Date (PROTOCOL.md §12.1); where the
+// answers carry no Date, which the client then does not check, the server
+// refuses each pass it signs as pass_expired (PROTOCOL.md §8).
+func fastMailbox(t *testing.T, dated bool) client.Options {
 	t.Helper()
 	srv := fakeserver.NewInMemory(t, time.Now)
 	opt := client.Options{Base: srv.URL, HTTPClient: srv.Client()}
@@ -317,79 +320,121 @@ func fastMailbox(t *testing.T) client.Options {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !dated {
+		srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) { next.ServeHTTP(undated{w}, r) })
+		time.Sleep(protocol.PassLifetime) // the pass init kept runs out
+	}
 	useMailbox(t, b.Dir())
 	t.Setenv("DROMAS_SERVER_URL", srv.URL)
 	opt.Now = func() time.Time { return time.Now().Add(10 * time.Minute) }
 	return opt
 }
 
-// passWaits counts the "waiting" lines in stderr for a pass refused for its time.
-func passWaits(t *testing.T, stderr string) int {
+// undated is a ResponseWriter whose answers carry no Date: net/http writes
+// none where the header names it with no value.
+type undated struct{ http.ResponseWriter }
+
+func (w undated) WriteHeader(code int) {
+	w.Header()["Date"] = nil
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w undated) Write(p []byte) (int, error) {
+	w.Header()["Date"] = nil
+	return w.ResponseWriter.Write(p)
+}
+
+// clockRefusal reports whether the members of line l are those of a refusal
+// for this machine's clock: the client's own, of an answer dated more than 5
+// minutes off, where the server dates its answers, and otherwise the
+// server's pass_expired.
+func clockRefusal(l map[string]any, dated bool) bool {
+	if dated {
+		d, _ := l["detail"].(string)
+		_, coded := l["code"]
+		return !coded && strings.Contains(d, "This client stops when its clock and its server's differ by more than 5 minutes")
+	}
+	return l["code"] == string(protocol.CodePassExpired)
+}
+
+// passWaits counts the "waiting" lines in stderr for a refusal for this
+// machine's clock.
+func passWaits(t *testing.T, stderr string, dated bool) int {
 	t.Helper()
 	n := 0
 	for _, l := range printed(t, stderr) {
-		if l["type"] == "waiting" && l["reason"] == "server" && l["code"] == string(protocol.CodePassExpired) {
+		if l["type"] == "waiting" && l["reason"] == "server" && clockRefusal(l, dated) {
 			n++
 		}
 	}
 	return n
 }
 
-// A pass the server refuses for its time ends one recv with exit status 4 and
-// "fatal" in its "error" line. Under --follow it is a wait: recv says so on
-// stderr and tries again, with no end of its own.
+// A refusal for this machine's clock ends one recv with exit status 4 and
+// "fatal" in its "error" line: the client's own, of an answer dated more than
+// 5 minutes off, or the server's, of a pass refused for its time. Under
+// --follow it is a wait: recv says so on stderr and tries again, with no end
+// of its own.
 func TestRecvEndsAtAPassRefusedForItsTimeAndFollowWaitsItOut(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		opt := fastMailbox(t)
-		err := doWith(context.Background(), opt, "recv", nil, strings.NewReader(""), io.Discard, io.Discard)
-		var rep bytes.Buffer
-		st := report(err, &rep)
-		if l := printed(t, rep.String()); st != 4 || len(l) != 1 || l[0]["type"] != "error" || l[0]["fatal"] != true || l[0]["code"] != string(protocol.CodePassExpired) {
-			t.Fatalf("recv: exit %d, %s", st, rep.String())
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		var errs bytes.Buffer
-		ended := make(chan error, 1)
-		go func() {
-			ended <- doWith(ctx, opt, "recv", []string{"--follow"}, strings.NewReader(""), io.Discard, &errs)
-		}()
-		time.Sleep(10 * time.Minute)
-		synctest.Wait()
-		select {
-		case err := <-ended:
-			t.Fatalf("recv --follow ended on its own: %v %s", err, errs.String())
-		default:
-		}
-		cancel()
-		if err := <-ended; err != nil {
-			t.Fatalf("recv --follow, its context ended: %v %s", err, errs.String())
-		}
-		if passWaits(t, errs.String()) == 0 {
-			t.Fatalf("recv --follow said no wait for the pass refused: %s", errs.String())
-		}
-	})
+	for _, dated := range []bool{true, false} {
+		t.Run(fmt.Sprintf("dated %v", dated), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				opt := fastMailbox(t, dated)
+				err := doWith(context.Background(), opt, "recv", nil, strings.NewReader(""), io.Discard, io.Discard)
+				var rep bytes.Buffer
+				st := report(err, &rep)
+				if l := printed(t, rep.String()); st != 4 || len(l) != 1 || l[0]["type"] != "error" || l[0]["fatal"] != true || !clockRefusal(l[0], dated) {
+					t.Fatalf("recv: exit %d, %s", st, rep.String())
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				var errs bytes.Buffer
+				ended := make(chan error, 1)
+				go func() {
+					ended <- doWith(ctx, opt, "recv", []string{"--follow"}, strings.NewReader(""), io.Discard, &errs)
+				}()
+				time.Sleep(10 * time.Minute)
+				synctest.Wait()
+				select {
+				case err := <-ended:
+					t.Fatalf("recv --follow ended on its own: %v %s", err, errs.String())
+				default:
+				}
+				cancel()
+				if err := <-ended; err != nil {
+					t.Fatalf("recv --follow, its context ended: %v %s", err, errs.String())
+				}
+				if passWaits(t, errs.String(), dated) == 0 {
+					t.Fatalf("recv --follow said no wait for the refusal: %s", errs.String())
+				}
+			})
+		})
+	}
 }
 
-// Under --wait, a pass the server refuses for its time is waited out until
-// the wait ends, and recv ends by then, with the refusal's "error" line.
+// Under --wait, a refusal for this machine's clock is waited out until the
+// wait ends, and recv ends by then, with the refusal's "error" line.
 func TestRecvWaitEndsAPassRefusedForItsTimeByItsDeadline(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		opt := fastMailbox(t)
-		var errs bytes.Buffer
-		start := time.Now()
-		err := doWith(context.Background(), opt, "recv", []string{"--wait", "5m"}, strings.NewReader(""), io.Discard, &errs)
-		took := time.Since(start)
-		var rep bytes.Buffer
-		report(err, &rep)
-		l := printed(t, rep.String())
-		if took > 5*time.Minute || len(l) != 1 || l[0]["type"] != "error" || l[0]["code"] != string(protocol.CodePassExpired) {
-			t.Fatalf("recv --wait 5m ended after %v: %s", took, rep.String())
-		}
-		if passWaits(t, errs.String()) == 0 {
-			t.Fatalf("recv --wait said no wait for the pass refused: %s", errs.String())
-		}
-	})
+	for _, dated := range []bool{true, false} {
+		t.Run(fmt.Sprintf("dated %v", dated), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				opt := fastMailbox(t, dated)
+				var errs bytes.Buffer
+				start := time.Now()
+				err := doWith(context.Background(), opt, "recv", []string{"--wait", "5m"}, strings.NewReader(""), io.Discard, &errs)
+				took := time.Since(start)
+				var rep bytes.Buffer
+				report(err, &rep)
+				l := printed(t, rep.String())
+				if took > 5*time.Minute || len(l) != 1 || l[0]["type"] != "error" || !clockRefusal(l[0], dated) {
+					t.Fatalf("recv --wait 5m ended after %v: %s", took, rep.String())
+				}
+				if passWaits(t, errs.String(), dated) == 0 {
+					t.Fatalf("recv --wait said no wait for the refusal: %s", errs.String())
+				}
+			})
+		})
+	}
 }
 
 // A pass refused twice as certificate_superseded, the mailbox having read

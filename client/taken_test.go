@@ -115,7 +115,7 @@ func TestADrainMendedPartWayDeletesByTheListOfTheDrainAfterIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	e := newEnv(t)
-	off := -9 * time.Minute // the mailbox's clock, apart from the server's
+	off := -protocol.PassSkew // the mailbox's clock, apart from the server's
 	b, err := client.Init(ctx, t.TempDir(), e.skewed(&off))
 	if err != nil {
 		t.Fatal(err)
@@ -136,6 +136,7 @@ func TestADrainMendedPartWayDeletesByTheListOfTheDrainAfterIt(t *testing.T) {
 	e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if r.Method == http.MethodGet && r.URL.Path == list && lists.Add(1) == 2 && refused.CompareAndSwap(false, true) {
 			e.clock.Add(3 * time.Hour)
+			w.Header().Set("Date", e.clock.Now().UTC().Format(http.TimeFormat)) // dated when it answers
 			forge.Refuse(w, protocol.CodeMailboxNotFound)
 			return
 		}
@@ -156,9 +157,9 @@ func TestADrainMendedPartWayDeletesByTheListOfTheDrainAfterIt(t *testing.T) {
 // RecvWithin's cadence leaves the prekey the room for senders' clocks and for
 // the renewal's calls by the mailbox's clock when recv begins, and recv's
 // renewal reads the mailbox's own mailbox before it publishes. At a lifetime of
-// a day, the shortest, a mailbox 9m59s slow and
-// a sender 5m fast, the two clocks furthest apart a server takes a new pass
-// from. recv
+// a day, the shortest, a mailbox 5m slow and
+// a sender 5m fast, the two clocks furthest apart that clients run at, each
+// within PassSkew of the server's (PROTOCOL.md §12.1). recv
 // runs exactly RenewAt after the prekey was made (renewDue renews once it is
 // older), then exactly RecvWithin later. The sender sends every second from 3
 // seconds before the second recv to 3 seconds after it, and once while the
@@ -167,7 +168,7 @@ func TestARenewalAtRecvWithinWhoseReadTakesSeconds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	day := 24 * time.Hour
-	slow, fast := -(10*time.Minute - time.Second), 5*time.Minute
+	slow, fast := -protocol.PassSkew, protocol.PassSkew
 	for _, c := range []struct {
 		name          string
 		life          time.Duration

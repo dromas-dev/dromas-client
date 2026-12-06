@@ -43,13 +43,17 @@ func (b at) recv() drain {
 
 func (b at) now() int64 { return time.Now().Add(b.off).Unix() }
 
-// A mailbox whose clock is 9 minutes slow, or 5 fast, registers, renews, and
-// exchanges messages with a mailbox made that moment. One 11 minutes slow is
-// refused at its pass and told what its clock reads beside the server's
-// word.
+// A mailbox whose clock is 4m30s slow, or 4m30s fast, registers, renews, and
+// exchanges messages with a mailbox made that moment. One 5m30s slow, which a
+// server's pass check takes, stops at the server's first answer, by its own
+// check of that answer's Date (PROTOCOL.md §12.1), and is told what its clock
+// reads beside the server's word. The script reads date after the server
+// dated its answer, so each case stands off the edge by more than that time:
+// the edge to the second is the Go client's to hold, on a clock of its own
+// (client.TestAnAnswerDatedMoreThan5MinutesOffStopsTheCall).
 func TestScriptAtTheEdgesOfAClock(t *testing.T) {
 	w := newWorld(t)
-	for _, off := range []time.Duration{-9 * time.Minute, 5 * time.Minute} {
+	for _, off := range []time.Duration{-(protocol.PassSkew - 30*time.Second), protocol.PassSkew - 30*time.Second} {
 		s := at{w.empty(), off}
 		s.must("dr_init")
 		s.addr = mustAddress(t, s.dir)
@@ -68,25 +72,59 @@ func TestScriptAtTheEdgesOfAClock(t *testing.T) {
 			t.Errorf("%v: its messages are read: %v", off, d)
 		}
 	}
-	slow := at{w.empty(), -11 * time.Minute}
+	slow := at{w.empty(), -(protocol.PassSkew + 30*time.Second)}
 	r := slow.sh("dr_init")
-	if r.rc == 0 || !strings.Contains(r.err, "pass_expired") || !strings.Contains(r.err, "the server dates its answer 20") || strings.Contains(r.err, "has run out") ||
-		!regexp.MustCompile(`this machine's clock reads .*Check this machine's clock against a time source you trust, not against the server`).MatchString(r.err) || strings.Contains(strings.ToLower(r.err), "set this machine's clock") {
-		t.Errorf("a mailbox 11 minutes slow: %v", r)
+	if r.rc == 0 || strings.Contains(r.err, "pass_expired") || !strings.Contains(r.err, "the server dates its answer 20") || strings.Contains(r.err, "has run out") ||
+		!regexp.MustCompile(`this machine's clock reads .*This client stops when its clock and its server's differ by more than 5 minutes, either way, and never sets its clock by a server's. Set this machine's clock from a time source you trust, not from the server`).MatchString(r.err) {
+		t.Errorf("a mailbox 5m30s slow: %v", r)
+	}
+	// Control: at a server whose answers carry no Date, which the script then
+	// does not check, the same clock registers: the server's pass check takes it.
+	w.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) { next.ServeHTTP(undated{w}, r) })
+	defer w.srv.SetMiddle(nil)
+	if r := (at{w.empty(), -(protocol.PassSkew + 30*time.Second)}).sh("dr_init"); r.rc != 0 {
+		t.Errorf("a mailbox 5m30s slow, at a server whose answers carry no Date: %v", r)
 	}
 }
 
+// undated is a ResponseWriter whose answers carry no Date: net/http writes
+// none where the header names it with no value.
+type undated struct{ http.ResponseWriter }
+
+func (w undated) WriteHeader(code int) {
+	w.Header()["Date"] = nil
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w undated) Write(p []byte) (int, error) {
+	w.Header()["Date"] = nil
+	return w.ResponseWriter.Write(p)
+}
+
 // A mailbox first made, or renewed, while its clock read over an hour ahead, or
-// 55 minutes, past what a server takes of a pass: refused, its statement for
-// ending too far ahead or its pass, and
+// 55 minutes: stopped at its server's answer by its check of that answer's
+// Date (PROTOCOL.md §12.1), and, at a server whose answers carry no Date,
+// refused, its statement for ending too far ahead or its pass. Either way,
 // with the clock right it registers again with its statement made again, for
 // the same prekey, and a renewal it left is spent; a serial never goes back.
 func TestScriptAfterAClockAhead(t *testing.T) {
+	for _, dated := range []bool{true, false} {
+		t.Run(fmt.Sprintf("dated %v", dated), func(t *testing.T) { scriptAfterAClockAhead(t, dated) })
+	}
+}
+
+func scriptAfterAClockAhead(t *testing.T, dated bool) {
 	w := newWorld(t)
+	if !dated {
+		w.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) { next.ServeHTTP(undated{w}, r) })
+	}
 	for _, c := range []struct {
 		ahead time.Duration
 		code  string
-	}{{61 * time.Minute, "invalid_validity_period"}, {55 * time.Minute, "pass_expired"}} { // a statement ending more than the longest prekey lifetime and an hour after the server's clock, which it reads before the pass; then a pass ending more than 15 minutes after it
+	}{{61 * time.Minute, "invalid_validity_period"}, {55 * time.Minute, "pass_expired"}} { // a statement ending more than the longest prekey lifetime and an hour after the server's clock, which it reads before the pass; then a pass ending more than 65 minutes after it
+		if dated {
+			c.code = "This client stops when its clock and its server's differ by more than 5 minutes"
+		}
 		b := at{w.empty(), c.ahead}
 		if r := b.sh("dr_init"); r.rc == 0 || !strings.Contains(r.err, c.code) {
 			t.Fatalf("a mailbox %v fast registered: %v", c.ahead, r)
@@ -108,6 +146,17 @@ func TestScriptAfterAClockAhead(t *testing.T) {
 			t.Fatalf("a renewal signed %v ahead was taken", ahead.off)
 		}
 		m := b.newest()
+		if dated {
+			// Stopped at its read of itself, before it makes a statement.
+			if m != s0 {
+				t.Errorf("%v: the renewal stopped at the server's Date left a statement: %d after %d", ahead.off, m, s0)
+			}
+			right.must("dr_rekey")
+			if p, _ := w.served(b.shMailbox); b.num() <= s0 || p != b.num() {
+				t.Errorf("%v: the renewal with the clock right: %d after %d, served %d", ahead.off, b.num(), s0, p)
+			}
+			continue
+		}
 		if m <= s0 || c.ahead > time.Hour && int64(m) < t0 {
 			t.Errorf("%v: the renewal left no statement numbered by that clock: %d after %d, at %d", ahead.off, m, s0, t0)
 		}
@@ -136,15 +185,23 @@ func TestScriptNumbersByTheClock(t *testing.T) {
 	}
 }
 
-// A send from a clock two hours fast is refused at its pass and keeps
-// nothing, the refused pass included, so a clock too far ahead is refused at
-// every call; a kept pass is not used once the clock has gone back; a message
-// dated more than an hour ahead of its reader is refused as future.
+// A send from a clock two hours fast stops at the server's first answer, by
+// the script's check of that answer's Date (PROTOCOL.md §12.1). At a server
+// whose answers carry no Date, it is refused at its pass and keeps nothing,
+// the refused pass included, so a clock too far ahead is refused at every
+// call. A kept pass is not used once the clock has gone back; a message dated
+// more than an hour ahead of its reader is refused as future.
 func TestScriptSendsAndReadsByItsClock(t *testing.T) {
 	w := newWorld(t)
 	p, q := w.mailbox(), w.mailbox()
-	if r := (at{p, 2 * time.Hour}).sh("printf 'dated two hours ahead' | dr_send " + q.addr.String()); r.rc == 0 || !strings.Contains(r.err, "pass_expired") || !p.bare() || p.has("pass") {
-		t.Errorf("a send from a clock two hours fast: %v, the refused pass kept: %v", r, p.has("pass"))
+	if r := (at{p, 2 * time.Hour}).sh("printf 'dated two hours ahead' | dr_send " + q.addr.String()); r.rc == 0 || !strings.Contains(r.err, "This client stops when its clock and its server's differ by more than 5 minutes") || !p.bare() {
+		t.Errorf("a send from a clock two hours fast: %v", r)
+	}
+	w.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) { next.ServeHTTP(undated{w}, r) })
+	r := (at{p, 2 * time.Hour}).sh("printf 'dated two hours ahead' | dr_send " + q.addr.String())
+	w.srv.SetMiddle(nil)
+	if r.rc == 0 || !strings.Contains(r.err, "pass_expired") || !p.bare() || p.has("pass") {
+		t.Errorf("a send from a clock two hours fast, at a server whose answers carry no Date: %v, the refused pass kept: %v", r, p.has("pass"))
 	}
 	if d := q.recv(); len(d.messages) != 0 || strings.Contains(d.said, "message_not_yet_valid") || w.srv.Count(q.addr) != 0 {
 		t.Errorf("its reader was sent something: %v", d)
@@ -186,11 +243,11 @@ func TestScriptKeepsItsReplaySetByItsClock(t *testing.T) {
 	if d := q.recv(); d.rc != 0 || !slices.Equal(d.bodies(), []string{"pay invoice 7 once"}) {
 		t.Fatalf("the first delivery: %v", d)
 	}
-	if d := (at{q, 5 * time.Minute}).recv(); d.rc != 0 { // the TTL and a minute old by this clock, which a server takes
+	if d := (at{q, protocol.PassSkew - 30*time.Second}).recv(); d.rc != 0 { // past the TTL by this clock, which the script runs at, off the edge as TestScriptAtTheEdgesOfAClock is
 		t.Fatalf("a drain 5 minutes fast: %v", d)
 	}
 	w.inject(q, oid, l, sig)
-	if d := (at{q, -9 * time.Minute}).recv(); len(d.messages) != 0 || d.rc != 0 || !strings.Contains(q.read("seen"), oid+" ") {
+	if d := (at{q, -(protocol.PassSkew - 30*time.Second)}).recv(); len(d.messages) != 0 || d.rc != 0 || !strings.Contains(q.read("seen"), oid+" ") {
 		t.Errorf("the server's replay of it after the clock stepped back: %v", d)
 	}
 	seen := q.read("seen")
@@ -315,10 +372,14 @@ func TestScriptAKeyMountedDuringADrainDecryptsNothingUntilNamed(t *testing.T) {
 // (TestASenderRefusesAPrekeyThatEndsFurtherAheadThanAnyServerTakes): a stolen
 // working key's statement lasts no longer than an honest one (PROTOCOL.md §6).
 // Two clocks: the recipient's statement is honest, made 8 days ahead of its
-// own clock, and the sender's clock reads more than an hour behind it.
+// own clock, and the sender's clock reads more than an hour behind it, at a
+// server whose answers carry no Date, which the script then does not check
+// (PROTOCOL.md §12.1).
 func TestScriptRefusesAPrekeyThatEndsFurtherAheadThanAnyServerTakes(t *testing.T) {
 	w := newWorld(t)
 	p, q := w.mailbox(), w.mailbox()
+	w.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) { next.ServeHTTP(undated{w}, r) })
+	defer w.srv.SetMiddle(nil)
 	behind := at{p, -protocol.MaxSkew - 10*time.Minute}
 	if r := behind.sh("printf 'to a prekey ending too far ahead' | dr_send " + q.addr.String()); r.rc == 0 || !strings.Contains(r.err, "further ahead than any server takes") || w.posts(q.addr) != 0 {
 		t.Errorf("a send from a clock 70 minutes behind its recipient's: %v, %d posts", r, w.posts(q.addr))

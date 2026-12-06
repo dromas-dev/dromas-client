@@ -198,19 +198,19 @@ printf 'dromas-revoke-certs-v2\n%s\n4\n' "$A" > revoked/bad-another-tag.txt; ths
 through bad-address-in-uppercase "$(tr a-z A-Z <<< "$A")" 4; thsig bad-address-in-uppercase
 printf 'dromas-revoke-certs-v1\n%s\n4\0\n' "$A" > revoked/bad-nul.txt; thsig bad-nul      # a NUL, which a shell variable drops: a reader that tests the variable alone takes it
 
-# A pass of each mailbox for a server it calls dromas.example, good for ten minutes from NOW, and the header it
+# A pass of each mailbox for a server it calls dromas.example, good for an hour from NOW, and the header it
 # travels in: A's under its certificate, B's and C's by the identity (C's made once and kept).
-for m in a b c; do printf 'dromas-pass-v1\n%s\ndromas.example\n2026-10-10T00:10:00Z\n' "$(cat $m/address)" > $m/pass.txt; done
+for m in a b c; do printf 'dromas-pass-v1\n%s\ndromas.example\n2026-10-10T01:00:00Z\n' "$(cat $m/address)" > $m/pass.txt; done
 under a-work a/work-cert.pub "dromas-pass-v1:$A" < a/pass.txt > a/pass.sig
 sign b "dromas-pass-v1:$B" < b/pass.txt > b/pass.sig
 [ -e c/pass.sig ] || sign c "dromas-pass-v1:$C" < c/pass.txt > c/pass.sig
-for m in a b c; do printf 'dromas-pass address="%s", not_after="2026-10-10T00:10:00Z", signature="%s"\n' "$(cat $m/address)" "$(b64 < $m/pass.sig)" > $m/pass.authorization; done
+for m in a b c; do printf 'dromas-pass address="%s", not_after="2026-10-10T01:00:00Z", signature="%s"\n' "$(cat $m/address)" "$(b64 < $m/pass.sig)" > $m/pass.authorization; done
 
 # That pass in the forms a server reads (PROTOCOL.md §8, as RFC 9110 §11 lets a recipient): each file is an
 # Authorization value with no line feed after it. ok-* is read as the same three values as a/pass.authorization;
 # bad-* is no pass. A sender writes only ok-as-a-sender-writes-it.
 mkdir -p pass
-PT=2026-10-10T00:10:00Z PS=$(b64 < a/pass.sig)
+PT=2026-10-10T01:00:00Z PS=$(b64 < a/pass.sig)
 pv() { local name=$1; shift; printf "$@" > "pass/$name.authorization"; } # <name> <printf format…>: \\ in the format is one backslash
 pv ok-as-a-sender-writes-it 'dromas-pass address="%s", not_after="%s", signature="%s"' "$A" "$PT" "$PS"
 pv ok-the-scheme-in-capitals 'DROMAS-PASS address="%s", not_after="%s", signature="%s"' "$A" "$PT" "$PS"

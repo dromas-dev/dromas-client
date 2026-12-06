@@ -45,10 +45,10 @@ func TestPassRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := time.Date(2026, 10, 12, 21, 40, 15, 0, time.UTC); !notAfter.Equal(want) {
+	if want := time.Date(2026, 10, 12, 22, 30, 15, 0, time.UTC); !notAfter.Equal(want) {
 		t.Errorf("runs out at %v, want %v", notAfter, want)
 	}
-	if !strings.HasPrefix(header, `dromas-pass address="`+a.String()+`", not_after="2026-10-12T21:40:15Z", signature="`) {
+	if !strings.HasPrefix(header, `dromas-pass address="`+a.String()+`", not_after="2026-10-12T22:30:15Z", signature="`) {
 		t.Errorf("header %q", header)
 	}
 	pass, err := ParsePass(header)
@@ -62,8 +62,8 @@ func TestPassRoundTrip(t *testing.T) {
 	if got.Identity() || !bytes.Equal(got.Certificate().Marshal(), cert.Marshal()) {
 		t.Error("the signer returned is not the certificate the pass was signed under")
 	}
-	// Good to the last second, for a server whose clock is up to
-	// MaxPassLifetime less PassLifetime behind the mailbox's.
+	// Good to the last second, for a server whose clock is up to PassSkew
+	// behind the mailbox's.
 	if _, err := pass.Verify(b.id, "dromas.dev", notAfter.Add(-time.Second)); err != nil {
 		t.Errorf("a second before it runs out: %v", err)
 	}

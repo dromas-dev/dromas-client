@@ -193,7 +193,7 @@ func newServer(t testing.TB, now func() time.Time) (*Server, http.Handler) {
 	}))
 	return s, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Dated by the server's own clock, which a test sets: a client
-		// compares an answer's Date with its clock when a pass is refused.
+		// compares every answer's Date with its clock (PROTOCOL.md §12.1).
 		w.Header().Set("Date", s.now().UTC().Format(http.TimeFormat))
 		s.mu.Lock()
 		s.log = append(s.log, Request{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Pass: r.Header.Get("Authorization") != "", Version: r.Header.Get(protocol.VersionHeader), UserAgent: r.Header.Get("User-Agent")})
@@ -1097,6 +1097,9 @@ func (s *Server) listed(w http.ResponseWriter, r *http.Request, b *mailbox, left
 		}
 		t.Stop()
 		s.mu.Lock()
+		// Dated when it is answered, as a server dates every answer
+		// (PROTOCOL.md §11.2), not when the list arrived.
+		w.Header().Set("Date", s.now().UTC().Format(http.TimeFormat))
 		return true
 	}
 	w.Header().Set("ETag", tag)

@@ -551,7 +551,7 @@ func TestAFailureDatedAheadHoldsBackNoRenewal(t *testing.T) {
 func TestAnEmptyingDrainDeletesEveryRetiredPrekeyAnHourAfterTheTake(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	for _, off := range []time.Duration{0, -9 * time.Minute, 5 * time.Minute} {
+	for _, off := range []time.Duration{0, -protocol.PassSkew, protocol.PassSkew} {
 		t.Run("the mailbox "+off.String()+" off", func(t *testing.T) {
 			e := newEnv(t)
 			b, err := client.Init(ctx, t.TempDir(), e.skewed(&off))

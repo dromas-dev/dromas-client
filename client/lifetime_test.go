@@ -153,7 +153,7 @@ func TestARaisedLifetimeRenewsAShortPrekeyByItsOwnLifetime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	e := newEnv(t)
-	off := -9 * time.Minute // the mailbox's clock, apart from the server's
+	off := -protocol.PassSkew // the mailbox's clock, apart from the server's
 	o := e.skewed(&off)
 	b, err := client.Init(ctx, t.TempDir(), o)
 	if err != nil {
@@ -233,15 +233,16 @@ func TestALifetimeOutOfRangeIsRefused(t *testing.T) {
 	}
 }
 
-// At the shortest lifetime, a day, the two clocks furthest apart that a server
-// takes a new pass from, a mailbox 9 minutes slow and a sender 5 fast (PROTOCOL.md §15.7),
+// At the shortest lifetime, a day, the two clocks furthest apart that clients
+// run at, each within PassSkew of the server's, a mailbox 5 minutes slow and a
+// sender 5 fast (PROTOCOL.md §12.1, §15.7),
 // still meet: the mailbox renews once its prekey is RenewAt old, which leaves
 // that sender two hours of it.
 func TestTheShortestLifetimesAtTheClocksFurthestApart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, c := range []struct{ life, slow, fast time.Duration }{
-		{client.MinPrekeyLifetime, -9 * time.Minute, 5 * time.Minute},
+		{client.MinPrekeyLifetime, -protocol.PassSkew, protocol.PassSkew},
 	} {
 		t.Run(c.life.String(), func(t *testing.T) {
 			e := newEnv(t)
@@ -288,9 +289,9 @@ func TestTheDocumentedCadenceLeavesRoomForAClock(t *testing.T) {
 		life          time.Duration
 		mailbox, from time.Duration // the mailbox's clock and the sender's, from the server's
 	}{
-		{client.MinPrekeyLifetime, -9 * time.Minute, 5 * time.Minute},
+		{client.MinPrekeyLifetime, -protocol.PassSkew, protocol.PassSkew},
 		{3*24*time.Hour + time.Hour, 0, 3 * time.Minute},
-		{protocol.PrekeyLifetime, -9 * time.Minute, 5 * time.Minute},
+		{protocol.PrekeyLifetime, -protocol.PassSkew, protocol.PassSkew},
 	} {
 		e := newEnv(t)
 		mailboxOff, fromOff := c.mailbox, c.from
