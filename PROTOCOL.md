@@ -783,7 +783,7 @@ A revocation record carries an identity's revocations, and the record proves its
   | a send (Section 11.10) | `prekey_sha256` |
   | a list (Section 11.11) | `wait` |
 
-- **`Date`.** Every answer under `/v1/` carries `Date`. The server sets the field by the clock that the server's checks read.
+- **`Date`.** Every answer under `/v1/` carries `Date`. The server sets the field by the clock that the server's checks read, when the server generates the answer, never when the request arrived (RFC 9110 §6.6.1): a client checks the field against its own clock (Section 12.1), and a request that takes minutes to upload, or a list that the server holds, would otherwise read as a clock that is off.
 - **No caching.** Every answer of a route under `/v1/` carries `Cache-Control: no-store` (RFC 9111 §5.2.2.5).
 - **Compression.** A server MUST NOT compress an answer (Section 15.8).
 - **`HEAD`.** A server answers `HEAD` on every route that answers `GET` (RFC 9110 §9.1, §9.3.2).
