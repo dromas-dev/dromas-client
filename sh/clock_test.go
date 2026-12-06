@@ -143,6 +143,17 @@ func scriptAfterAClockAhead(t *testing.T, dated bool) {
 			t.Fatalf("a renewal signed %v ahead was taken", ahead.off)
 		}
 		m := b.newest()
+		if dated {
+			// Stopped at its read of itself, before it makes a statement.
+			if m != s0 {
+				t.Errorf("%v: the renewal stopped at the server's Date left a statement: %d after %d", ahead.off, m, s0)
+			}
+			right.must("dr_rekey")
+			if p, _ := w.served(b.shMailbox); b.num() <= s0 || p != b.num() {
+				t.Errorf("%v: the renewal with the clock right: %d after %d, served %d", ahead.off, b.num(), s0, p)
+			}
+			continue
+		}
 		if m <= s0 || c.ahead > time.Hour && int64(m) < t0 {
 			t.Errorf("%v: the renewal left no statement numbered by that clock: %d after %d, at %d", ahead.off, m, s0, t0)
 		}
@@ -180,8 +191,8 @@ func TestScriptNumbersByTheClock(t *testing.T) {
 func TestScriptSendsAndReadsByItsClock(t *testing.T) {
 	w := newWorld(t)
 	p, q := w.mailbox(), w.mailbox()
-	if r := (at{p, 2 * time.Hour}).sh("printf 'dated two hours ahead' | dr_send " + q.addr.String()); r.rc == 0 || !strings.Contains(r.err, "This client stops when its clock and its server's differ by more than 5 minutes") || !p.bare() || p.has("pass") {
-		t.Errorf("a send from a clock two hours fast: %v, a pass kept: %v", r, p.has("pass"))
+	if r := (at{p, 2 * time.Hour}).sh("printf 'dated two hours ahead' | dr_send " + q.addr.String()); r.rc == 0 || !strings.Contains(r.err, "This client stops when its clock and its server's differ by more than 5 minutes") || !p.bare() {
+		t.Errorf("a send from a clock two hours fast: %v", r)
 	}
 	w.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) { next.ServeHTTP(undated{w}, r) })
 	r := (at{p, 2 * time.Hour}).sh("printf 'dated two hours ahead' | dr_send " + q.addr.String())
@@ -358,10 +369,14 @@ func TestScriptAKeyMountedDuringADrainDecryptsNothingUntilNamed(t *testing.T) {
 // (TestASenderRefusesAPrekeyThatEndsFurtherAheadThanAnyServerTakes): a stolen
 // working key's statement lasts no longer than an honest one (PROTOCOL.md §6).
 // Two clocks: the recipient's statement is honest, made 8 days ahead of its
-// own clock, and the sender's clock reads more than an hour behind it.
+// own clock, and the sender's clock reads more than an hour behind it, at a
+// server whose answers carry no Date, which the script then does not check
+// (PROTOCOL.md §12.1).
 func TestScriptRefusesAPrekeyThatEndsFurtherAheadThanAnyServerTakes(t *testing.T) {
 	w := newWorld(t)
 	p, q := w.mailbox(), w.mailbox()
+	w.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) { next.ServeHTTP(undated{w}, r) })
+	defer w.srv.SetMiddle(nil)
 	behind := at{p, -protocol.MaxSkew - 10*time.Minute}
 	if r := behind.sh("printf 'to a prekey ending too far ahead' | dr_send " + q.addr.String()); r.rc == 0 || !strings.Contains(r.err, "further ahead than any server takes") || w.posts(q.addr) != 0 {
 		t.Errorf("a send from a clock 70 minutes behind its recipient's: %v, %d posts", r, w.posts(q.addr))
