@@ -45,9 +45,10 @@ func refuseClock(format string, args ...any) error {
 }
 
 // clockOff reports whether err is a refusal that this machine's clock and its
-// server's, once they agree, put right: a pass the server refused for its
-// time, or this mailbox's certificate not begun by its own clock. It ends one
-// Receive as [Fatal] does; [Mailbox.Follow] waits it out.
+// server's, once they agree, put right: an answer dated more than
+// protocol.PassSkew from this machine's clock (clockApart), a pass the server
+// refused for its time, or this mailbox's certificate not begun by its own
+// clock. It ends one Receive as [Fatal] does; [Mailbox.Follow] waits it out.
 func clockOff(err error) bool {
 	var re *RefusedError
 	return code(err) == protocol.CodePassExpired || errors.As(err, &re) && re.clock
@@ -314,7 +315,7 @@ func knownTypes(names []string) string {
 // reads, and the date on the server's answer. A new pass does not cure that
 // refusal, so it is nearly always a clock, and a server takes a new pass from a
 // mailbox whose clock is less than PassLifetime slow and no more than
-// MaxPassLifetime less PassLifetime fast (protocol.MaxPassLifetime).
+// PassSkew fast (protocol.MaxPassLifetime).
 //
 // The date is the server's word and is given as that. A server may lie about
 // the time, and a clock set by a lie makes an ended certificate valid again
@@ -325,16 +326,36 @@ func (e *APIError) clock() string {
 	if (c != protocol.CodePassExpired && c != protocol.CodeInvalidValidityPeriod) || e.Dated.IsZero() || e.Read.IsZero() {
 		return ""
 	}
-	slow, fast := protocol.PassLifetime, protocol.MaxPassLifetime-protocol.PassLifetime
-	how := "the same"
-	switch d := e.Read.Sub(e.Dated); {
-	case d < 0:
-		how = fmt.Sprintf("%s behind that", -d)
-	case d > 0:
-		how = fmt.Sprintf("%s ahead of that", d)
-	}
 	return fmt.Sprintf("; the server dates its answer %s, and this machine's clock reads %s, %s. A server refuses a pass from a clock %d minutes or more behind its own, or more than %d ahead, a certificate that has not begun or has ended at its clock, and a prekey statement dated more than an hour ahead of it. Check this machine's clock against a time source you trust, not against the server",
-		e.Dated.Format(protocol.TimeLayout), e.Read.Format(protocol.TimeLayout), how, slow/time.Minute, fast/time.Minute)
+		e.Dated.Format(protocol.TimeLayout), e.Read.Format(protocol.TimeLayout), apart(e.Dated, e.Read), protocol.PassLifetime/time.Minute, protocol.PassSkew/time.Minute)
+}
+
+// apart says how the clock reading read stands to the date dated: the same,
+// or how far behind or ahead of it.
+func apart(dated, read time.Time) string {
+	switch d := read.Sub(dated); {
+	case d < 0:
+		return fmt.Sprintf("%s behind that", -d)
+	case d > 0:
+		return fmt.Sprintf("%s ahead of that", d)
+	}
+	return "the same"
+}
+
+// clockApart is the refusal of the answer to the call name when the server
+// dates it more than protocol.PassSkew from now, this machine's clock when it
+// came, either way, and nil otherwise (PROTOCOL.md §12.1). The clock is read
+// to the second, as a Date is written. Like a pass refused for its time, the
+// refusal names both times, gives the server's as its word, and sends its
+// reader to a time source of their own: a client never sets its clock by a
+// server's Date, which a server may make up.
+func clockApart(name string, dated, now time.Time) error {
+	dated, now = dated.UTC(), now.UTC().Truncate(time.Second)
+	if d := now.Sub(dated); d <= protocol.PassSkew && d >= -protocol.PassSkew {
+		return nil
+	}
+	return refuseClock("%s: the server dates its answer %s, and this machine's clock reads %s, %s. This client stops when its clock and its server's differ by more than %d minutes, either way, and never sets its clock by a server's. Set this machine's clock from a time source you trust, not from the server",
+		name, dated.Format(protocol.TimeLayout), now.Format(protocol.TimeLayout), apart(dated, now), protocol.PassSkew/time.Minute)
 }
 
 // codeGrammar is the grammar of a code, as the mailbox's state keeps one for

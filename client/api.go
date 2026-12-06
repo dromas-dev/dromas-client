@@ -143,6 +143,21 @@ func (b *Mailbox) exchange(ctx context.Context, method, path string, in any, hdr
 	if err != nil {
 		return nil, noAnswer(name, "no answer that is HTTP", b.cutOff(outer, was, cut.why(heldOut(ctx, err))))
 	}
+	// An answer dated more than protocol.PassSkew from this machine's clock,
+	// either way, ends the call before anything of the answer is read or used
+	// (PROTOCOL.md §12.1): a server takes a pass from a clock as far behind as
+	// the pass is long, so this check, not the pass, stops a mailbox from
+	// judging, pruning or keeping anything by a clock that is off. It is made
+	// on every answer, so a clock that moves while a kept pass still runs is
+	// stopped at its next call. The Date is never adopted: the call fails,
+	// and the owner sets the clock. An answer with no Date, or with one that
+	// is no HTTP-date (RFC 9110 §5.6.7), is not checked.
+	if d, perr := http.ParseTime(resp.Header.Get("Date")); perr == nil {
+		if err := clockApart(name, d, b.now()); err != nil {
+			_ = resp.Body.Close()
+			return nil, err
+		}
+	}
 	b.holding.http2.Store(resp.ProtoMajor == 2)
 	// What every answer says of this client's version, 2xx or not, is kept
 	// for its command to say (Versions): a Deprecation and a Sunset of their

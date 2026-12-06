@@ -26,25 +26,29 @@ const (
 	PassTag = "dromas-pass-v1" //nolint:gosec // G101: a protocol tag, public, no credential
 	// PassScheme is the Authorization scheme a pass travels under.
 	PassScheme = "dromas-pass"
-	// PassLifetime is how long a client makes a pass good for.
-	PassLifetime = 10 * time.Minute
+	// PassLifetime is how long a client makes a pass good for: an hour.
+	PassLifetime = time.Hour
+	// PassSkew is the room a pass leaves for clocks that differ, in place of
+	// MaxSkew: 5 minutes, which a server adds to PassLifetime for the pass's
+	// end (MaxPassLifetime), and the most a client lets its clock differ from
+	// the Date of its server's answer (PROTOCOL.md §8, §12.1).
+	PassSkew = 5 * time.Minute
 	// MaxPassLifetime is the longest a pass may still have to run when a
-	// server takes it: PassLifetime and the pass's own 5 minutes for clocks
-	// that differ (PROTOCOL.md §8). So a server takes a new pass from a
-	// mailbox while its clock is less than PassLifetime slow and no more than
-	// MaxPassLifetime less PassLifetime fast, by the server's, and a pass kept
-	// from earlier while its clock is less than MaxPassLifetime fast: any two
-	// clocks a server takes a pass from are less than MaxPassLifetime and
-	// PassLifetime apart.
-	MaxPassLifetime = PassLifetime + 5*time.Minute
+	// server takes it: PassLifetime and PassSkew (PROTOCOL.md §8). A pass
+	// carries only its end, so a server takes a pass from a clock less than
+	// PassLifetime behind its own; a client stops when its clock and its
+	// server's differ by more than PassSkew, either way (PROTOCOL.md §12.1).
+	MaxPassLifetime = PassLifetime + PassSkew
 	// MaxSkew is the skew allowance, an hour, that whoever makes a
 	// time-limited thing other than a pass leaves for clocks that differ;
 	// every check is exact at the verifier's own clock. A certificate starts
 	// MaxSkew before it is made (NewCertificate), a server takes a prekey
 	// that ends up to MaxSkew past PrekeyLifetime (MaxPrekeyLifetime), and a
-	// reader takes a sent_at up to MaxSkew ahead (OpenEnvelope). It is more
-	// than MaxPassLifetime and PassLifetime together, so it covers any two
-	// clocks a server takes a pass from. PROTOCOL.md §3.4.
+	// reader takes a sent_at up to MaxSkew ahead (OpenEnvelope). A client
+	// that checks its server's Date runs only while its clock is within
+	// PassSkew of its server's (PROTOCOL.md §12.1), so any two such clients of
+	// one server are within twice PassSkew of each other, which MaxSkew
+	// covers. PROTOCOL.md §3.4.
 	MaxSkew = time.Hour
 )
 

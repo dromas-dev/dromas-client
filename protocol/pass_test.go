@@ -45,10 +45,10 @@ func TestPassRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := time.Date(2026, 10, 12, 21, 40, 15, 0, time.UTC); !notAfter.Equal(want) {
+	if want := time.Date(2026, 10, 12, 22, 30, 15, 0, time.UTC); !notAfter.Equal(want) {
 		t.Errorf("runs out at %v, want %v", notAfter, want)
 	}
-	if !strings.HasPrefix(header, `dromas-pass address="`+a.String()+`", not_after="2026-10-12T21:40:15Z", signature="`) {
+	if !strings.HasPrefix(header, `dromas-pass address="`+a.String()+`", not_after="2026-10-12T22:30:15Z", signature="`) {
 		t.Errorf("header %q", header)
 	}
 	pass, err := ParsePass(header)
@@ -63,7 +63,7 @@ func TestPassRoundTrip(t *testing.T) {
 		t.Error("the signer returned is not the certificate the pass was signed under")
 	}
 	// Good to the last second, for a server whose clock is up to
-	// MaxPassLifetime less PassLifetime behind the mailbox's.
+	// PassSkew behind the mailbox's.
 	if _, err := pass.Verify(b.id, "dromas.dev", notAfter.Add(-time.Second)); err != nil {
 		t.Errorf("a second before it runs out: %v", err)
 	}
@@ -348,12 +348,12 @@ func TestPassVerifyUnder(t *testing.T) {
 func TestParsePass(t *testing.T) {
 	a := "d_" + strings.Repeat("abcdEFGH-_123456", 4)
 	sig := base64.StdEncoding.EncodeToString([]byte("-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n"))
-	good := `dromas-pass address="` + a + `", not_after="2026-10-12T21:40:15Z", signature="` + sig + `"`
+	good := `dromas-pass address="` + a + `", not_after="2026-10-12T22:30:15Z", signature="` + sig + `"`
 	p, err := ParsePass(good)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Address.String() != a || !p.NotAfter.Equal(time.Date(2026, 10, 12, 21, 40, 15, 0, time.UTC)) {
+	if p.Address.String() != a || !p.NotAfter.Equal(time.Date(2026, 10, 12, 22, 30, 15, 0, time.UTC)) {
 		t.Errorf("parsed %v %v", p.Address, p.NotAfter)
 	}
 	// What RFC 9110 §11 lets a recipient read is read as the same values
@@ -362,11 +362,11 @@ func TestParsePass(t *testing.T) {
 		"the scheme in capitals":      strings.Replace(good, "dromas-pass", "Dromas-Pass", 1),
 		"a name in capitals":          strings.Replace(good, "not_after=", "NOT_AFTER=", 1),
 		"no space after a comma":      strings.Replace(good, `", not_after`, `",not_after`, 1),
-		"another order":               `dromas-pass not_after="2026-10-12T21:40:15Z", address="` + a + `", signature="` + sig + `"`,
+		"another order":               `dromas-pass not_after="2026-10-12T22:30:15Z", address="` + a + `", signature="` + sig + `"`,
 		"whitespace around = and ,":   `dromas-pass address =` + "\t" + `"` + a + `" ,not_after= "2026-10-12T21:40:15Z"` + "\t,\t" + `signature ="` + sig + `"`,
 		"spaces after the scheme":     strings.Replace(good, "dromas-pass ", "dromas-pass   ", 1),
 		"the address as a token":      strings.Replace(good, `"`+a+`"`, a, 1),
-		"empty list elements":         `dromas-pass , ,address="` + a + `",,not_after="2026-10-12T21:40:15Z", signature="` + sig + `",`,
+		"empty list elements":         `dromas-pass , ,address="` + a + `",,not_after="2026-10-12T22:30:15Z", signature="` + sig + `",`,
 		"whitespace around the value": " " + good + "\t",
 	} {
 		q, err := ParsePass(form)
@@ -386,7 +386,7 @@ func TestParsePass(t *testing.T) {
 		"a control character":        strings.Replace(good, `signature="`, `signature="`+"\x01", 1),
 		"a quote not closed":         strings.TrimSuffix(good, `"`),
 		"no parameter":               "dromas-pass ,",
-		"a parameter missing":        `dromas-pass address="` + a + `", not_after="2026-10-12T21:40:15Z"`,
+		"a parameter missing":        `dromas-pass address="` + a + `", not_after="2026-10-12T22:30:15Z"`,
 		"a space in the signature":   strings.Replace(good, sig, sig[:4]+" "+sig[4:], 1),
 		"a line break in the base64": strings.Replace(good, sig, sig[:4]+"\n"+sig[4:], 1),
 		"an extra parameter":         good + `, extra="1"`,
@@ -409,7 +409,7 @@ func TestParsePass(t *testing.T) {
 	// for its length, before the grammar or the base64 is read. (A signature
 	// of a byte or two more has base64 of the same length: Dearmor refuses it.)
 	withSig := func(n int) string {
-		return `dromas-pass address="` + a + `", not_after="2026-10-12T21:40:15Z", signature="` + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{'.'}, n)) + `"`
+		return `dromas-pass address="` + a + `", not_after="2026-10-12T22:30:15Z", signature="` + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{'.'}, n)) + `"`
 	}
 	if v := withSig(MaxSignature); len(v) != MaxPassAuthorization {
 		t.Errorf("a pass with a signature of %d bytes is %d bytes long, and MaxPassAuthorization is %d", MaxSignature, len(v), MaxPassAuthorization)

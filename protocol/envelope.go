@@ -32,23 +32,24 @@ const (
 	// PostTime is the room the maker of a time-limited thing leaves for a
 	// post's own time, beside MaxSkew: what comes between the post's dating
 	// and the server's receipt that no pass bounds, its seal and the second
-	// the dating truncates. The request itself is bounded by its pass, which
-	// a server takes only from a clock less than PassLifetime behind its own.
+	// the dating truncates. The sender's clock is bounded by its own check of
+	// its server's Date, within PassSkew of the server's (PROTOCOL.md §12.1).
 	PostTime = 2 * time.Minute
 	// Retention is how long a server keeps a message after it received it:
 	// the TTL less MaxSkew, the hour whoever makes a time-limited thing
 	// leaves, and less PostTime (PROTOCOL.md §3.4, §13). A post's sent_at is
-	// its sender's clock at the post, which a server takes from up to
-	// MaxSkew apart from its own, so a reader whose clock a server takes
+	// its sender's clock at the post, which runs within PassSkew of the
+	// server's, so a reader whose clock is within PassSkew of the server's too
 	// refuses as stale no message the server still serves.
 	Retention = TTL - MaxSkew - PostTime
 	// SeenFor is how long a reader keeps a message in its replay set,
 	// counted from the message's sent_at: the TTL in which a retry of it may
 	// still be posted, dated afresh, since an outbox posts an entry until it
 	// was written TTL ago; the TTL that retry is fresh for; and MaxSkew, so a
-	// clock that steps back by as much as two clocks a server takes are apart
-	// reopens nothing (PROTOCOL.md §12.3 check 8). A step further back is a
-	// clock already wrong, and its cost is stated (PROTOCOL.md §15.7).
+	// clock that steps back by up to an hour, more than two clocks within
+	// PassSkew of one server's are apart, reopens nothing (PROTOCOL.md §12.3
+	// check 8). A step further back is a clock already wrong, and its cost is
+	// stated (PROTOCOL.md §15.7).
 	SeenFor = 2*TTL + MaxSkew
 )
 

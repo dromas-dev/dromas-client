@@ -243,13 +243,14 @@ const passMargin = 30 * time.Second
 // pass returns the Authorization value for a call as this mailbox: the pass kept
 // in the mailbox while it has more than passMargin left, and otherwise a new one,
 // signed by the signer of the statement it published last, and kept. One pass serves every call for
-// its ten minutes, so a server checks its signature once.
+// its hour, so a server checks its signature once.
 //
 // A kept pass with more than PassLifetime left is not used: this mailbox never
 // signs one that long, so this machine's clock has gone back since it was
-// signed. The new pass is dated by the clock as it is now, and a server
-// refuses it if the clock is too far behind: a mailbox whose clock is wrong is
-// stopped at its pass, before it fetches messages it would judge by that clock.
+// signed. The new pass is dated by the clock as it is now. A server takes it
+// from a clock up to PassLifetime behind, so what stops a mailbox whose clock
+// is wrong, before it fetches messages it would judge by that clock, is its
+// check of each answer's Date (exchange; PROTOCOL.md §12.1).
 //
 // A kept pass is used only at the server name it was signed for (PROTOCOL.md
 // §8): a mailbox that now calls another server signs a new pass, so no server

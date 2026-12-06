@@ -10,12 +10,15 @@ import (
 )
 
 // Every check is exact at the verifier's own clock, and whoever makes a
-// time-limited thing leaves MaxSkew of room (PROTOCOL.md §3.4). MaxSkew is
-// wider than the clocks a server's pass check takes. This holds the claim
-// itself, with the real checks: it finds the fastest and the slowest clock a
-// server takes a new pass from, and then has the mailbox with the fastest clock
-// make a certificate, a prekey statement and an envelope, and the server and
-// the mailbox with the slowest clock check them.
+// time-limited thing leaves MaxSkew of room (PROTOCOL.md §3.4). A pass carries
+// only its end, so a server takes a new pass from a clock up to PassSkew fast
+// and less than PassLifetime slow; a client runs only within PassSkew of its
+// server's clock, either way, by its check of each answer's Date (PROTOCOL.md
+// §12.1). MaxSkew is wider than the two clients furthest apart. This holds the
+// claim itself, with the real checks: it finds the edges of the server's pass
+// check, and then has a mailbox PassSkew fast make a certificate, a prekey
+// statement and an envelope, and the server and a mailbox PassSkew slow check
+// them.
 func TestWhatAMailboxWithTheFastestClockMakesIsTakenByTheSlowest(t *testing.T) {
 	b := newCertMailbox(t)
 	server := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
@@ -41,14 +44,20 @@ func TestWhatAMailboxWithTheFastestClockMakesIsTakenByTheSlowest(t *testing.T) {
 		_, err = p.Verify(b.id, name, server)
 		return err == nil
 	}
-	// The edges, to the second.
+	// The edges of the server's pass check, to the second.
 	fastest, slowest := MaxPassLifetime-PassLifetime, -(PassLifetime - time.Second)
-	if !taken(fastest) || taken(fastest+time.Second) || !taken(slowest) || taken(slowest-time.Second) {
+	if fastest != PassSkew || !taken(fastest) || taken(fastest+time.Second) || !taken(slowest) || taken(slowest-time.Second) {
 		t.Fatalf("a server takes a pass from a clock %v fast: %v, a second more: %v; %v slow: %v, a second more: %v",
 			fastest, taken(fastest), taken(fastest+time.Second), -slowest, taken(slowest), taken(slowest-time.Second))
 	}
+	// The slowest clock a client runs at is PassSkew slow, which the server's
+	// pass check takes too.
+	slowest = -PassSkew
+	if !taken(slowest) {
+		t.Fatalf("a server refuses a pass from a clock %v slow", PassSkew)
+	}
 	if apart := fastest - slowest; apart >= MaxSkew {
-		t.Fatalf("the two clocks furthest apart that a server takes a new pass from are %v apart, and MaxSkew is %v", apart, MaxSkew)
+		t.Fatalf("the two clients furthest apart are %v apart, and MaxSkew is %v", apart, MaxSkew)
 	}
 
 	fast, slow := server.Add(fastest), server.Add(slowest)
@@ -123,8 +132,8 @@ func TestOnlyACertificateTheIdentitySignedIsJudgedByItsDates(t *testing.T) {
 
 // In numbers: a pass leaves 5 minutes of its own for clocks that differ, and
 // a certificate and a prekey statement leave the hour (PROTOCOL.md §3.4, §8).
-// A server takes a pass that ends 14 minutes after its clock and refuses one
-// that ends 16 after; a verifier takes a certificate made 59 minutes ahead of
+// A server takes a pass that ends 64 minutes after its clock and refuses one
+// that ends 66 after; a verifier takes a certificate made 59 minutes ahead of
 // its clock and refuses one made 61 ahead; and a server takes a prekey
 // statement that ends 8 days and 59 minutes after its clock and refuses one
 // that ends 8 days and 61 minutes after.
@@ -140,8 +149,8 @@ func TestAPassLeavesFiveMinutesAndACertificateAndAPrekeyTheHour(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for ends, ok := range map[time.Duration]bool{14 * time.Minute: true, 15 * time.Minute: true, 16 * time.Minute: false} {
-		h, notAfter, err := NewPass(signer, b.id.Address(), name, server.Add(ends-10*time.Minute))
+	for ends, ok := range map[time.Duration]bool{64 * time.Minute: true, 65 * time.Minute: true, 66 * time.Minute: false} {
+		h, notAfter, err := NewPass(signer, b.id.Address(), name, server.Add(ends-PassLifetime))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -207,13 +216,13 @@ func TestACertificateStartsMaxSkewBeforeItIsMade(t *testing.T) {
 func TestAPrekeyIsTakenUpToMaxSkewPastWhatAClientAsksFor(t *testing.T) {
 	now := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
 	for d, ok := range map[time.Duration]bool{
-		time.Second:                    true,
-		PrekeyLifetime:                 true,
-		PrekeyLifetime + 2*time.Second: true, // a client two seconds fast
-		PrekeyLifetime + MaxPassLifetime - PassLifetime: true, // the fastest clock a pass is taken from
-		PrekeyLifetime + MaxSkew:                        true,
-		PrekeyLifetime + MaxSkew + time.Second:          false,
-		0:                                               false,
+		time.Second:                            true,
+		PrekeyLifetime:                         true,
+		PrekeyLifetime + 2*time.Second:         true, // a client two seconds fast
+		PrekeyLifetime + PassSkew:              true, // the fastest clock a pass is taken from
+		PrekeyLifetime + MaxSkew:               true,
+		PrekeyLifetime + MaxSkew + time.Second: false,
+		0:                                      false,
 	} {
 		p := &Prekey{NotAfter: now.Add(d)}
 		if err := p.CheckLifetime(now); (err == nil) != ok {
