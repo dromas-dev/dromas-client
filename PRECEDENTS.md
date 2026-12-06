@@ -38,7 +38,7 @@ Each design decision of Dromas beside the standards and deployed systems that ma
 
 ### Pass
 
-**Ours** (§8): the mailbox's signer signs a short-lived pass for each server, sent in `Authorization`; the server issues and keeps nothing.
+**Ours** (§8): the mailbox's signer signs a pass of an hour for each server, sent in `Authorization`; the server issues and keeps nothing.
 
 | System | What it does | Source |
 |---|---|---|
@@ -115,19 +115,26 @@ Each design decision of Dromas beside the standards and deployed systems that ma
 
 ### Clocks
 
-**Ours** (§3.4, §8, §12.4): every check is exact at the checker's clock, and the maker of a time-limited thing leaves the room: an hour, or 5 minutes for a pass.
+**Ours** (§3.4, §8, §12.1, §12.4): every check is exact at the checker's clock, and the maker of a time-limited thing leaves the room: an hour, or 5 minutes for a pass. A client stops when its server's `Date` is more than 5 minutes off its clock.
 
 | System | What it does | Source |
 |---|---|---|
 | X.509, OpenSSH | Exact at the verifier; `ssh-keygen` backdates 59 seconds | [RFC 5280](https://www.rfc-editor.org/rfc/rfc5280) §6.1.3, `ssh-keygen.c` `V_10_2_P1`, read 2026-10-13 |
 | Let's Encrypt, OpenMLS, BIND | Backdate about an hour: 58 min 30 s; a KeyPackage "to adapt to skewed clocks"; a DNSSEC signature | measured 2026-10-13; `lifetime.rs`, `dnssec-signzone(8)`, read 2026-10-13 |
 | Kerberos | Leeway at the verifier: MIT's default "is 300 seconds, or five minutes" | [MIT krb5.conf](https://web.mit.edu/kerberos/krb5-latest/doc/admin/conf_files/krb5_conf.html), read 2026-11-24 |
+| MIT Kerberos `kdc_timesync` | "client machines will compute the difference between their time and the time returned by the KDC in the timestamps in the tickets and use this value to correct for an inaccurate system clock"; "it is not used to change the system clock"; "The default value is 1." | [MIT krb5.conf](https://web.mit.edu/kerberos/krb5-latest/doc/admin/conf_files/krb5_conf.html), read 2026-12-06 |
+| AWS SDK for .NET | "if the server responds with a clock skew error, the SDK will calculate a clock offset (how much client time is different from server time) and will then retry the original request with the correct time" | [Clock-skew correction](https://aws.amazon.com/blogs/developer/clock-skew-correction/), AWS Developer Tools Blog, read 2026-12-06 |
 | Mastodon | Leeway of an hour on HTTP signatures (`CLOCK_SKEW_MARGIN`) | `app/lib/signed_request.rb`, read 2026-10-13 |
 
 **Where ours differs:**
 - No leeway at any verifier, where Kerberos and Mastodon put theirs: one comparison, with no number in it to disagree on; the room is in what is made.
 - A pass's 5 minutes is MIT Kerberos's default; the hour is what Let's Encrypt, OpenMLS and BIND leave for things strangers verify.
 - A refusal for a time is final, where SMTP retries a 4yz ([RFC 5321](https://www.rfc-editor.org/rfc/rfc5321) §4.2.1, read 2026-10-19): a client with right clocks makes no such message (§15.7).
+- A client stops at a `Date` more than 5 minutes off, where `kdc_timesync` and the AWS SDK for .NET correct by the offset: its clock also judges other mailboxes' certificates and messages, and one set by a lying server would make an ended certificate valid (§15.7).
+
+**Rejected:**
+- Correcting by the server's `Date`: a server may lie about the time, and every certificate and message a client judges would then be judged by the server's word (§12.1, §15.7).
+- A server-side freshness check of a pass at first sight: it needs state per pass, and refuses a kept pass first seen by another process or after a restart.
 
 ### Revocation
 

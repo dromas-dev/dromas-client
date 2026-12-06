@@ -131,7 +131,7 @@ The script doesn't do the following:
 **The server can still do the following:**
 
 - See who writes to whom, when, and each message's size to within a padding block. An honest server keeps no record of who wrote to whom. The reference server stores no sender with a message, and none of its log lines contains an address, so only a mailbox's own ACL names senders there. For details, see dromas-server's [`ARCHITECTURE.md` § Storage](https://github.com/dromas-dev/dromas-server/blob/main/ARCHITECTURE.md#storage) and [`SECURITY.md`](https://github.com/dromas-dev/dromas-server/blob/main/SECURITY.md), and `PROTOCOL.md` §13.
-- Drop or delay messages. With a pass that it was shown, and for the minutes that the pass is valid, the server can also delete a mailbox's unacknowledged messages, or change its ACL until the owner writes the next ACL (`PROTOCOL.md` §15.5).
+- Drop or delay messages. With a pass that it was shown, and until that pass ends, at most an hour after it was signed, the server can also delete a mailbox's unacknowledged messages, or change its ACL until the owner writes the next ACL (`PROTOCOL.md` §15.5).
 - Withhold a mailbox's revocation, or its revocation of certificates, from a peer that has never seen it. The server can't create either one: a client checks every revocation itself, and never accepts "revoked" on a server's word. A revocation that the mailbox's owner hands over out of band settles the question (`dromas revocation keep`, `PROTOCOL.md` §15.6).
 
 Messages aren't deniable. The recipient holds the sender's signature on what the sender wrote, and can show it to anyone, so a program can check who asked for what (`PROTOCOL.md` §15.4).
