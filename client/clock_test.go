@@ -12,10 +12,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dromas-dev/dromas-client/client"
 	"github.com/dromas-dev/dromas-client/internal/fakeserver"
+	"github.com/dromas-dev/dromas-client/internal/forge"
 	"github.com/dromas-dev/dromas-client/protocol"
 )
 
@@ -174,8 +176,10 @@ func (w answered) WriteHeader(code int) {
 // The client checks the Date of every answer against its own clock, before it
 // uses anything of the answer, and stops when the two differ by more than
 // PassSkew, either way (PROTOCOL.md §12.1): a second over stops it, fast or
-// slow, and PassSkew itself and a second under do not. The server takes each
-// of these calls: the stop is the client's.
+// slow, and PassSkew itself and a second under do not. The clock is compared to
+// the second a Date is written in: half a second past PassSkew fast is PassSkew,
+// and half a second past it slow is a second over. The server takes each of
+// these calls: the stop is the client's.
 func TestAnAnswerDatedMoreThan5MinutesOffStopsTheCall(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -189,6 +193,8 @@ func TestAnAnswerDatedMoreThan5MinutesOffStopsTheCall(t *testing.T) {
 		{-protocol.PassSkew, false},
 		{protocol.PassSkew - time.Second, false},
 		{-(protocol.PassSkew - time.Second), false},
+		{protocol.PassSkew + 500*time.Millisecond, false},
+		{-(protocol.PassSkew + 500*time.Millisecond), true},
 	} {
 		e := newEnv(t)
 		var off time.Duration
@@ -228,6 +234,109 @@ func TestAnAnswerDatedMoreThan5MinutesOffStopsTheCall(t *testing.T) {
 		off = 0
 		if res := receive(t, b); len(res.Delivered) != 1 {
 			t.Errorf("a clock %v off, then set right: %+v", c.off, res)
+		}
+	}
+}
+
+// A 304, and a held list's answer, are answers like any other: dated more than
+// PassSkew off, each stops the call (PROTOCOL.md §12.1). A list that the server
+// holds while its own clock moves on is dated when it is answered (PROTOCOL.md
+// §11.2), so a held answer to a mailbox whose clock is right is taken.
+func TestA304AndAHeldListDatedOffStopTheCall(t *testing.T) {
+	t.Run("a 304", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t)
+		var off time.Duration
+		b, err := client.Init(context.Background(), t.TempDir(), e.skewed(&off))
+		if err != nil {
+			t.Fatal(err)
+		}
+		receive(t, b) // its tag kept
+		status := 0
+		e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/messages") {
+				next.ServeHTTP(answered{w, &status}, r)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+		off = 6 * time.Minute
+		if _, err := b.Receive(context.Background()); !stoppedByTheDate(err) || status != http.StatusNotModified {
+			t.Fatalf("a 304 dated 6 minutes off: %d, %v", status, err)
+		}
+	})
+	for _, c := range []struct {
+		off   time.Duration // the mailbox's clock, from the server's
+		moves time.Duration // how far both clocks move while the server holds the list
+		stop  bool
+	}{{6 * time.Minute, 0, true}, {0, 6 * time.Minute, false}} {
+		t.Run(fmt.Sprintf("a held list, the mailbox %v off, the clocks moving %v", c.off, c.moves), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := newMemEnv(t)
+				var off time.Duration
+				b := e.made(e.skewed(&off))
+				a := e.mailbox()
+				receive(t, b) // an empty mailbox: its tag kept
+				off = c.off
+				ended := make(chan error, 1)
+				go func() { _, err := b.Hold(context.Background(), time.Hour); ended <- err }()
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				select {
+				case err := <-ended:
+					t.Fatalf("answered before anything changed: %v", err)
+				default:
+				}
+				e.clock.Add(c.moves)
+				send(t, a, b, "wakes the held list")
+				if err := <-ended; stoppedByTheDate(err) != c.stop || (!c.stop && err != nil) {
+					t.Fatalf("%v", err)
+				}
+			})
+		})
+	}
+}
+
+// A refusal dated more than PassSkew off is no answer: its code is never read
+// (PROTOCOL.md §12.1). A pass_expired leaves the kept pass in place and signs
+// no other; a mailbox_not_found starts no renewal; a mailbox_revoked starts no
+// read of the mailbox to prove it (proved). Nothing more is asked after the
+// stopped call, and with the clock right the kept pass serves the next call.
+func TestARefusalDatedOffIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, code := range []protocol.Code{protocol.CodePassExpired, protocol.CodeMailboxNotFound, protocol.CodeMailboxRevoked} {
+		e := newEnv(t)
+		var off time.Duration
+		b, err := client.Init(ctx, t.TempDir(), e.skewed(&off))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var passes []string
+		refuse := false
+		e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/messages") {
+				passes = append(passes, r.Header.Get("Authorization"))
+				if refuse {
+					forge.Refuse(w, code)
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+		receive(t, b) // the pass it keeps
+		refuse, off = true, 6*time.Minute
+		asked := len(e.srv.Requests())
+		if _, err := b.Receive(ctx); !stoppedByTheDate(err) {
+			t.Errorf("%s dated 6 minutes off: %v", code, err)
+		}
+		if after := e.srv.Requests()[asked:]; len(after) != 1 {
+			t.Errorf("%s dated 6 minutes off: asked %d calls, want the one list: %+v", code, len(after), after)
+		}
+		refuse, off = false, 0
+		receive(t, b)
+		if len(passes) != 3 || passes[1] != passes[0] || passes[2] != passes[0] {
+			t.Errorf("%s dated 6 minutes off: the kept pass was not the one each list carried", code)
 		}
 	}
 }
