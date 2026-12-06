@@ -523,7 +523,10 @@ func passRefused(c protocol.Code) bool {
 // has the mailbox read itself there first (known), which records a renewal the
 // server took whose answer the mailbox never had. A pass the server refused
 // is never kept, the second included, so a clock too far ahead is refused at
-// every call rather than taken once the kept pass runs down.
+// every call rather than taken once the kept pass runs down. An answer dated
+// too far from this machine's clock ends the call before its code is read
+// (exchange), and the pass stays kept: that check stops every call while the
+// clock is off.
 func (b *Mailbox) owner(ctx context.Context, method, path string, in, out any) (*http.Response, error) {
 	return b.ownerWith(ctx, method, path, nil, in, out)
 }

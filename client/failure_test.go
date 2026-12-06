@@ -206,7 +206,7 @@ func passes(e *env) *[]string {
 }
 
 // A mailbox signs one pass and uses it for every call until it is about to run
-// out, so a server checks one signature for ten minutes of calls. It is kept
+// out, so a server checks one signature for an hour of calls. It is kept
 // in the mailbox: a new process uses the same one.
 func TestAPassIsUsedUntilItRunsOut(t *testing.T) {
 	t.Parallel()
@@ -232,7 +232,7 @@ func TestAPassIsUsedUntilItRunsOut(t *testing.T) {
 			t.Fatalf("not a pass: %s", p)
 		}
 	}
-	// Past its ten minutes, a new one.
+	// Past its hour, a new one.
 	e.clock.Add(protocol.PassLifetime)
 	*seen = nil
 	receive(t, b)
@@ -242,7 +242,7 @@ func TestAPassIsUsedUntilItRunsOut(t *testing.T) {
 }
 
 // A kept pass goes only to the server it was signed for (PROTOCOL.md §8): the
-// same mailbox, opened to call another server within the pass's ten minutes,
+// same mailbox, opened to call another server within the pass's hour,
 // signs a new pass for that one, so no server is handed a live pass for
 // another.
 func TestAKeptPassGoesOnlyToItsServer(t *testing.T) {
