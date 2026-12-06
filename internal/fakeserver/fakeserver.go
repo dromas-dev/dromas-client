@@ -1097,6 +1097,9 @@ func (s *Server) listed(w http.ResponseWriter, r *http.Request, b *mailbox, left
 		}
 		t.Stop()
 		s.mu.Lock()
+		// Dated when it is answered, as a server dates every answer
+		// (PROTOCOL.md §11.2), not when the list arrived.
+		w.Header().Set("Date", s.now().UTC().Format(http.TimeFormat))
 		return true
 	}
 	w.Header().Set("ETag", tag)
