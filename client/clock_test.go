@@ -2,6 +2,8 @@ package client_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,18 +30,18 @@ func (e *env) skewed(off *time.Duration) client.Options {
 	return o
 }
 
-// A mailbox whose clock differs from the server's by less than the pass allows
-// (under PassLifetime slow, up to MaxPassLifetime less PassLifetime fast)
-// works in full, with mailboxes made that same moment: it registers, a message under
-// a certificate just made reaches it and is delivered, its own message is
-// delivered, and it renews.
-func TestAMailboxWhoseClockIsOffByLessThanThePassAllows(t *testing.T) {
+// A mailbox whose clock differs from the server's by PassSkew or less, either
+// way, the most its check of the server's Date lets it run at (PROTOCOL.md
+// §12.1), works in full, with mailboxes made that same moment: it registers, a
+// message under a certificate just made reaches it and is delivered, its own
+// message is delivered, and it renews.
+func TestAMailboxWhoseClockIsWithinFiveMinutesOfTheServersWorksInFull(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
 		t.Skip("long: -short skips it; scripts/check.sh full and CI run it")
 	}
 	ctx := context.Background()
-	for _, off := range []time.Duration{-9 * time.Minute, -2 * time.Minute, -time.Second, time.Second, 30 * time.Second, 3 * time.Minute, 5 * time.Minute} {
+	for _, off := range []time.Duration{-protocol.PassSkew, -2 * time.Minute, -time.Second, time.Second, 30 * time.Second, 3 * time.Minute, protocol.PassSkew} {
 		e := newEnv(t)
 		b, err := client.Init(ctx, t.TempDir(), e.skewed(&off))
 		if err != nil {
@@ -65,14 +67,15 @@ func TestAMailboxWhoseClockIsOffByLessThanThePassAllows(t *testing.T) {
 	}
 }
 
-// The two mailboxes at the far edges of what a server takes a new pass from, 5
-// minutes fast and 9 slow, are 14 minutes apart, and still exchange messages under certificates
-// made that moment: the hour every maker leaves is wider than that window.
+// The two mailboxes at the far edges of what a client runs at, 5 minutes fast
+// and 5 slow, are 10 minutes apart, and still exchange messages under
+// certificates made that moment: the hour every maker leaves is wider than
+// that window.
 func TestTheTwoClocksFurthestApart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	e := newEnv(t)
-	fast, slow := 5*time.Minute, -9*time.Minute
+	fast, slow := protocol.PassSkew, -protocol.PassSkew
 	f, err := client.Init(ctx, t.TempDir(), e.skewed(&fast))
 	if err != nil {
 		t.Fatal(err)
@@ -90,38 +93,34 @@ func TestTheTwoClocksFurthestApart(t *testing.T) {
 	}
 }
 
-// Further off than that, the server refuses the mailbox: its pass, or, more
-// than an hour fast, its certificate, which has then not begun at the
-// server's clock and which a server reads before the pass, as dromas-server
-// answers both (#426 item 6). A refusal for a time gets the
-// client's own sentence: the date on the server's answer, what this
-// machine's clock reads, and where to check the clock, which is never the
-// server. TestTheDateOnAnAnswerIsNeverAnOrder holds that no other refusal
-// gets it.
+// Further off than that, either way, the mailbox stops at the first answer
+// its server dates, by its own check of that Date (PROTOCOL.md §12.1): before
+// the server's pass check, which takes a new pass from a clock up to an hour
+// slow, and before the certificate check, which refuses one more than an hour
+// fast. The refusal is the client's own sentence: the date on the server's
+// answer, what this machine's clock reads, and where to set the clock from,
+// which is never the server.
 func TestAMailboxWhoseClockIsTooFarOffIsToldSo(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, c := range []struct {
 		off  time.Duration
-		code protocol.Code
 		says string
 	}{
-		{-11 * time.Minute, protocol.CodePassExpired, "11m0s behind that"},
-		{-50 * time.Minute, protocol.CodePassExpired, "50m0s behind that"},
-		{6 * time.Minute, protocol.CodePassExpired, "6m0s ahead of that"},
-		{51 * time.Minute, protocol.CodePassExpired, "51m0s ahead of that"},
-		{61 * time.Minute, protocol.CodeInvalidValidityPeriod, "1h1m0s ahead of that"},
+		{-(5*time.Minute + time.Second), "5m1s behind that"},
+		{-50 * time.Minute, "50m0s behind that"},
+		{-3 * time.Hour, "3h0m0s behind that"},
+		{5*time.Minute + time.Second, "5m1s ahead of that"},
+		{51 * time.Minute, "51m0s ahead of that"},
+		{61 * time.Minute, "1h1m0s ahead of that"},
 	} {
 		e := newEnv(t)
 		off, dir := c.off, t.TempDir()
 		_, err := client.Init(ctx, dir, e.skewed(&off))
-		if client.Code(err) != c.code {
-			t.Errorf("a clock %v off: init: %v, want the code %s", c.off, err, c.code)
+		if !stoppedByTheDate(err) || !client.Fatal(err) || !strings.Contains(err.Error(), c.says) ||
+			!strings.Contains(err.Error(), "Set this machine's clock from a time source you trust, not from the server") {
+			t.Errorf("a clock %v off: init: %v", c.off, err)
 			continue
-		}
-		s := err.Error()
-		if told := strings.Contains(s, "against a time source you trust, not against the server"); told != (c.says != "") || !strings.Contains(s, c.says) {
-			t.Errorf("a clock %v off: %s", c.off, s)
 		}
 		// The clock set right, the same mailbox registers. What the refused
 		// attempt left is used again, or, where its certificate has not
@@ -129,6 +128,200 @@ func TestAMailboxWhoseClockIsTooFarOffIsToldSo(t *testing.T) {
 		off = 0
 		if _, err := client.Init(ctx, dir, e.skewed(&off)); err != nil {
 			t.Errorf("a clock %v off, then set right: init: %v", c.off, err)
+		}
+	}
+}
+
+// stoppedByTheDate reports whether err is the client's own refusal of an
+// answer its server dated more than protocol.PassSkew from its clock.
+func stoppedByTheDate(err error) bool {
+	var re *client.RefusedError
+	return errors.As(err, &re) && client.Code(err) == "" &&
+		strings.Contains(err.Error(), "This client stops when its clock and its server's differ by more than 5 minutes, either way")
+}
+
+// undated is a ResponseWriter whose answers carry no Date: net/http writes
+// none where the header names it with no value.
+type undated struct{ http.ResponseWriter }
+
+func (w undated) WriteHeader(code int) {
+	w.Header()["Date"] = nil
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w undated) Write(p []byte) (int, error) {
+	w.Header()["Date"] = nil
+	return w.ResponseWriter.Write(p)
+}
+
+// noDate has every answer of e's server carry no Date, as an origin server
+// with no clock answers (RFC 9110 §6.6.1).
+func noDate(e *env) {
+	e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) { next.ServeHTTP(undated{w}, r) })
+}
+
+// answered is a ResponseWriter that records the status of its answer.
+type answered struct {
+	http.ResponseWriter
+	status *int
+}
+
+func (w answered) WriteHeader(code int) {
+	*w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+// The client checks the Date of every answer against its own clock, before it
+// uses anything of the answer, and stops when the two differ by more than
+// PassSkew, either way (PROTOCOL.md §12.1): a second over stops it, fast or
+// slow, and PassSkew itself and a second under do not. The server takes each
+// of these calls: the stop is the client's.
+func TestAnAnswerDatedMoreThan5MinutesOffStopsTheCall(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, c := range []struct {
+		off  time.Duration
+		stop bool
+	}{
+		{protocol.PassSkew + time.Second, true},
+		{-(protocol.PassSkew + time.Second), true},
+		{protocol.PassSkew, false},
+		{-protocol.PassSkew, false},
+		{protocol.PassSkew - time.Second, false},
+		{-(protocol.PassSkew - time.Second), false},
+	} {
+		e := newEnv(t)
+		var off time.Duration
+		b, err := client.Init(ctx, t.TempDir(), e.skewed(&off))
+		if err != nil {
+			t.Fatal(err)
+		}
+		send(t, e.mailbox(), b, "waits for the mailbox")
+		status := 0
+		e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/messages") {
+				status = http.StatusOK
+				next.ServeHTTP(answered{w, &status}, r)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+		off = c.off
+		res, err := b.Receive(ctx)
+		if status == 0 || status >= 400 {
+			t.Errorf("a clock %v off: the server answered the list %d: the test does not reach the case", c.off, status)
+			continue
+		}
+		if !c.stop {
+			if err != nil || len(res.Delivered) != 1 {
+				t.Errorf("a clock %v off: %+v, %v", c.off, res, err)
+			}
+			continue
+		}
+		if !stoppedByTheDate(err) || !client.Fatal(err) || (res != nil && len(res.Delivered)+len(res.Refused) != 0) {
+			t.Errorf("a clock %v off: %+v, %v", c.off, res, err)
+		}
+		if e.srv.Count(b.Address()) != 1 {
+			t.Errorf("a clock %v off: the message did not stay on the server", c.off)
+		}
+		// Control: the clock set right, the message is delivered.
+		off = 0
+		if res := receive(t, b); len(res.Delivered) != 1 {
+			t.Errorf("a clock %v off, then set right: %+v", c.off, res)
+		}
+	}
+}
+
+// An answer with no Date, or with one that is no HTTP-date, is not checked
+// (PROTOCOL.md §12.1): a mailbox 30 minutes slow, which its server's pass check
+// takes, drains. Control: the same answers dated stop it.
+func TestAnAnswerWithNoDateIsNotChecked(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for name, date := range map[string]func(http.ResponseWriter) http.ResponseWriter{
+		"no Date":          func(w http.ResponseWriter) http.ResponseWriter { return undated{w} },
+		"not an HTTP-date": func(w http.ResponseWriter) http.ResponseWriter { return redated{w, "yesterday"} },
+		"control: dated":   func(w http.ResponseWriter) http.ResponseWriter { return w },
+	} {
+		e := newEnv(t)
+		var off time.Duration
+		b, err := client.Init(ctx, t.TempDir(), e.skewed(&off))
+		if err != nil {
+			t.Fatal(err)
+		}
+		send(t, e.mailbox(), b, "waits for the mailbox")
+		e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) { next.ServeHTTP(date(w), r) })
+		off = -30 * time.Minute
+		res, err := b.Receive(ctx)
+		if name == "control: dated" {
+			if !stoppedByTheDate(err) {
+				t.Errorf("%s: %+v, %v", name, res, err)
+			}
+			continue
+		}
+		if err != nil || len(res.Delivered) != 1 {
+			t.Errorf("%s: %+v, %v", name, res, err)
+		}
+	}
+}
+
+// redated is a ResponseWriter whose answers carry the Date v.
+type redated struct {
+	http.ResponseWriter
+	v string
+}
+
+func (w redated) WriteHeader(code int) {
+	w.Header().Set("Date", w.v)
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w redated) Write(p []byte) (int, error) {
+	w.Header().Set("Date", w.v)
+	return w.ResponseWriter.Write(p)
+}
+
+// The check is made at every answer, not only when a pass is signed: a
+// mailbox signs a pass with its clock right, and its clock then steps more
+// than PassSkew, either way, while that kept pass still has most of its hour.
+// The next call carries the kept pass, the server takes it, and the call stops
+// at the answer's Date (PROTOCOL.md §12.1, §15.7).
+func TestAClockThatStepsWhileAKeptPassRunsIsStoppedAtItsNextCall(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, step := range []time.Duration{6 * time.Minute, -6 * time.Minute} {
+		e := newEnv(t)
+		var off time.Duration
+		b, err := client.Init(ctx, t.TempDir(), e.skewed(&off))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var passes []string
+		status := 0
+		e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/messages") {
+				passes = append(passes, r.Header.Get("Authorization"))
+				status = http.StatusOK
+				next.ServeHTTP(answered{w, &status}, r)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+		receive(t, b) // signs the pass it keeps, by the clock right
+		e.clock.Add(10 * time.Minute)
+		off = step
+		res, err := b.Receive(ctx)
+		if !stoppedByTheDate(err) || (res != nil && len(res.Delivered)+len(res.Refused) != 0) {
+			t.Errorf("the clock stepped %v: %+v, %v", step, res, err)
+		}
+		if len(passes) != 2 || passes[1] != passes[0] || status == 0 || status >= 400 {
+			t.Errorf("the clock stepped %v: the second list carried the kept pass %v, and the server answered it %d: the test does not reach the case", step, len(passes) == 2 && passes[1] == passes[0], status)
+		}
+		// Control: the clock set right, the same kept pass serves the next call.
+		off = 0
+		receive(t, b)
+		if len(passes) != 3 || passes[2] != passes[0] {
+			t.Errorf("the clock stepped %v, then set right: another pass", step)
 		}
 	}
 }
@@ -168,10 +361,11 @@ func TestTheDateOnAnAnswerIsNeverAnOrder(t *testing.T) {
 }
 
 // A pass the server refused is never kept, so a clock past what a server
-// takes is refused at every call. A mailbox 10 minutes fast is refused, and 6
-// minutes on, when a pass it signed then would end 14 minutes after the
-// server's clock, which a server takes, it is refused again: it signs a new
-// pass, by the clock as it is.
+// takes is refused at every call. At a server whose answers carry no Date,
+// which the client then does not check (PROTOCOL.md §12.1), a mailbox 10
+// minutes fast is refused at its pass, and 6 minutes on, when a pass it signed
+// then would end 64 minutes after the server's clock, which a server takes, it
+// is refused again: it signs a new pass, by the clock as it is.
 func TestARefusedPassIsNeverKept(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -181,6 +375,8 @@ func TestARefusedPassIsNeverKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	noDate(e)
+	e.clock.Add(protocol.PassLifetime) // the pass init kept has run out
 	off = 10 * time.Minute
 	for _, after := range []time.Duration{0, 6 * time.Minute} {
 		e.clock.Add(after)
@@ -195,11 +391,13 @@ func TestARefusedPassIsNeverKept(t *testing.T) {
 
 // A mailbox holds a pass the server still takes, and its clock then goes back.
 // A message waits for it under a certificate that has not begun by the clock as
-// it now reads: its sender's clock is 5 minutes fast, which a server takes,
+// it now reads: its sender's clock is 5 minutes fast, which a client runs at,
 // so that certificate starts 55 minutes back. A mailbox that fetched that message
-// would refuse it and ack it, and it would be gone. It does not fetch: a
-// kept pass with more left than it was signed for is not used, and the pass
-// signed in its place has run out by the server's clock. The message is
+// would refuse it and ack it, and it would be gone. A kept pass with more left
+// than it was signed for is not used, and the server takes the pass signed in
+// its place, which ends 4 minutes after the server's clock. The mailbox stops
+// at the list's answer, by its check of that answer's Date (PROTOCOL.md
+// §12.1): it fetches nothing, judges nothing and prunes nothing. The message is
 // delivered when the clock is right.
 func TestAMailboxWhoseClockGoesBackFetchesNothing(t *testing.T) {
 	t.Parallel()
@@ -210,7 +408,7 @@ func TestAMailboxWhoseClockGoesBackFetchesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res := receive(t, b); len(res.Delivered) != 0 { // the pass is in the mailbox now, with ten minutes to run
+	if res := receive(t, b); len(res.Delivered) != 0 { // the pass is in the mailbox now, with an hour to run
 		t.Fatal(res)
 	}
 	fast := 5 * time.Minute
@@ -220,11 +418,34 @@ func TestAMailboxWhoseClockGoesBackFetchesNothing(t *testing.T) {
 	}
 	send(t, sender, b, "under a certificate that starts 55 minutes back")
 
+	floor, _ := stateOf(b, "seen-floor")
+	status := 0
+	e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/messages") {
+			status = http.StatusOK
+			next.ServeHTTP(answered{w, &status}, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+	asked := len(e.srv.Requests())
 	off = -56 * time.Minute
 	res, err := b.Receive(ctx)
-	if client.Code(err) != protocol.CodePassExpired || !strings.Contains(err.Error(), "56m0s behind that") || (res != nil && len(res.Delivered)+len(res.Refused) != 0) {
+	if !stoppedByTheDate(err) || !strings.Contains(err.Error(), "56m0s behind that") || (res != nil && len(res.Delivered)+len(res.Refused) != 0) {
 		t.Fatalf("its clock set back 56 minutes: %+v, %v", res, err)
 	}
+	if status == 0 || status >= 400 {
+		t.Fatalf("the server answered the list %d: the test does not reach the case", status)
+	}
+	for _, r := range e.srv.Requests()[asked:] {
+		if strings.Contains(r.Path, "/messages/") {
+			t.Fatalf("it fetched or acked a message: %+v", r)
+		}
+	}
+	if now, _ := stateOf(b, "seen-floor"); string(now) != string(floor) {
+		t.Fatalf("it pruned its replay set: %q, then %q", floor, now)
+	}
+	e.srv.SetMiddle(nil)
 	// Control: at that clock the message would be refused, so the stop above is
 	// what kept it. The certificate it is signed under has not begun.
 	began, cerr := protocol.CertificateBegan(statement(t, sender, numberOf(t, sender), ".txt.sig"))
@@ -240,11 +461,19 @@ func TestAMailboxWhoseClockGoesBackFetchesNothing(t *testing.T) {
 // A registration the server took, whose answer was lost: the mailbox does not
 // know it is registered. A message arrives for its first prekey. Its clock then
 // reads two hours back, where its first certificate has not begun, and init
-// runs again, and is refused at its pass, with the first prekey's key kept.
-// Its read of itself there showed the registration the server took, which
+// runs again, with the first prekey's key kept. At a server that dates its
+// answers, init stops at the first one, by its check of that Date (PROTOCOL.md
+// §12.1). At a server whose answers carry no Date, it is refused at its pass,
+// and its read of itself there showed the registration the server took, which
 // it recorded (noteServed), so with the clock right init has nothing left to
-// do, and the key stays: the message that waited is still read.
+// do. Either way the key stays: the message that waited is still read.
 func TestInitNeverDropsAKeyAMessageMayBeWaitingFor(t *testing.T) {
+	for _, dated := range []bool{true, false} {
+		t.Run(fmt.Sprintf("dated %v", dated), func(t *testing.T) { initNeverDropsAKey(t, dated) })
+	}
+}
+
+func initNeverDropsAKey(t *testing.T, dated bool) {
 	t.Parallel()
 	ctx := context.Background()
 	e := newEnv(t)
@@ -275,7 +504,14 @@ func TestInitNeverDropsAKeyAMessageMayBeWaitingFor(t *testing.T) {
 	}
 
 	off = -2 * time.Hour
-	_, _ = client.Init(ctx, dir, e.skewed(&off)) // refused: its pass has run out by the server's clock
+	if !dated {
+		noDate(e)
+	}
+	_, err = client.Init(ctx, dir, e.skewed(&off))
+	if dated != stoppedByTheDate(err) || dated == (client.Code(err) == protocol.CodePassExpired) {
+		t.Fatalf("init two hours back: %v", err)
+	}
+	e.srv.SetMiddle(nil)
 	if got := mustRead(t, keyFile); string(got) != string(key) {
 		t.Fatal("init replaced the first prekey's key, which a message was waiting for")
 	}
@@ -287,7 +523,7 @@ func TestInitNeverDropsAKeyAMessageMayBeWaitingFor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := numberOf(t, b); n != first(t, keyFile) || servedSerial(t, e, b) != n {
+	if n := numberOf(t, b); !dated && (n != first(t, keyFile) || servedSerial(t, e, b) != n) {
 		t.Fatalf("init recorded %d, where the server took the first prekey, %d", n, first(t, keyFile))
 	}
 	if res := receive(t, b); len(res.Delivered) != 1 || len(res.Refused) != 0 {
@@ -314,25 +550,28 @@ func mustRead(t *testing.T, name string) []byte {
 	return b
 }
 
-// A mailbox whose clock read 55 minutes ahead made a certificate at init, and the
-// server refused it. Once its clock is right, the next init does not use that
-// certificate, which began five minutes before the clock: a reader 9 minutes
-// slow, a clock the server takes, would refuse messages under it as not begun.
+// A mailbox whose clock read 55 minutes ahead made a certificate at init, at a
+// server whose answers carry no Date, which the client then does not check
+// (PROTOCOL.md §12.1), and the server refused it. Once its clock is right, the next init does not use that
+// certificate, which began five minutes before the clock: a reader 5 minutes
+// slow, a clock a client runs at, would refuse messages under it as not begun.
 // It makes another, by the clock as it is (PROTOCOL.md §12.4).
 func TestACertificateKeptFromARefusedAttemptLeavesTheHour(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	e := newWorkEnv(t)
 	off, dir := 55*time.Minute, t.TempDir()
+	noDate(e)
 	if _, err := client.Init(ctx, dir, e.skewed(&off)); client.Code(err) != protocol.CodePassExpired {
 		t.Fatalf("init, 55 minutes ahead: %v", err)
 	}
+	e.srv.SetMiddle(nil)
 	off = 0 // the clock is set right
 	b, err := client.Init(ctx, dir, e.skewed(&off))
 	if err != nil {
 		t.Fatal(err)
 	}
-	slow := -9 * time.Minute // a clock the server takes
+	slow := -protocol.PassSkew // a clock a client runs at
 	r, err := client.Init(ctx, t.TempDir(), e.skewed(&slow))
 	if err != nil {
 		t.Fatal(err)
@@ -343,8 +582,9 @@ func TestACertificateKeptFromARefusedAttemptLeavesTheHour(t *testing.T) {
 	}
 }
 
-// The same of a renewal: one made while the clock read 55 minutes ahead, and
-// refused, is not sent again once the clock is right. Its number is spent,
+// The same of a renewal: one made while the clock read 55 minutes ahead, at a
+// server whose answers carry no Date, and refused, is not sent again once the
+// clock is right. Its number is spent,
 // and the renewal is made again at a later one.
 func TestARenewalKeptFromARefusedAttemptLeavesTheHour(t *testing.T) {
 	t.Parallel()
@@ -357,14 +597,16 @@ func TestARenewalKeptFromARefusedAttemptLeavesTheHour(t *testing.T) {
 	}
 	e.clock.Add(2 * time.Second)
 	off = 55 * time.Minute
+	noDate(e)
 	if _, err := b.Rekey(ctx); client.Code(err) != protocol.CodePassExpired {
 		t.Fatalf("a renewal 55 minutes ahead: %v", err)
 	}
+	e.srv.SetMiddle(nil)
 	off = 0
 	if _, err := b.Rekey(ctx); err != nil {
 		t.Fatal(err)
 	}
-	slow := -9 * time.Minute
+	slow := -protocol.PassSkew
 	r, err := client.Init(ctx, t.TempDir(), e.skewed(&slow))
 	if err != nil {
 		t.Fatal(err)

@@ -80,14 +80,17 @@ func TestARenewalNumbersAboveARevocationItDidNotHold(t *testing.T) {
 	}
 }
 
-// The remedy on a clock three hours fast revokes through a serial that far
-// ahead. The mailbox restored from its identity on a machine whose clock is
-// right holds no such revocation: its first renewal asks, and is taken.
+// The remedy on a clock three hours fast, at a server whose answers carry no
+// Date, which the client then does not check (PROTOCOL.md §12.1), revokes
+// through a serial that far ahead. The mailbox restored from its identity on a
+// machine whose clock is right holds no such revocation: its first renewal
+// asks, and is taken.
 func TestARestoredMailboxRenewsAboveAFastRemedy(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	e := newWorkEnv(t)
 	a := e.mailbox()
+	noDate(e)
 	o := e.opts()
 	o.Now = func() time.Time { return e.clock.Now().Add(3 * time.Hour) }
 	fast, err := client.Open(a.Dir(), o)
@@ -98,6 +101,7 @@ func TestARestoredMailboxRenewsAboveAFastRemedy(t *testing.T) {
 	if r == nil || r.Revoked == nil {
 		t.Fatalf("the remedy 3 h ahead: %+v, %v", r, err)
 	}
+	e.srv.SetMiddle(nil)
 	restored := restoreWith(t, e, a, e.clock.Now)
 	e.clock.Add(time.Minute)
 	if _, err := restored.Rekey(ctx); err != nil {

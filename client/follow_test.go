@@ -253,19 +253,37 @@ func TestFollowRetriesWhatAWaitMendsAndEndsAtWhatNoWaitDoes(t *testing.T) {
 	})
 }
 
-// A pass the server refuses for its time ends one Receive (Fatal), and in the
-// loop it is an EventRetry: the loop drains again at its pace, and goes on
-// once this machine's clock and the server's agree, as a resident recv
-// --follow must after its clock is set right.
+// A clock 10 minutes fast ends one Receive (Fatal): at its server's Date,
+// which it checks (PROTOCOL.md §12.1), or, at a server whose answers carry no
+// Date, at its pass, which the server refuses for its time. In the loop
+// either is an EventRetry: the loop drains again at its pace, and goes on once
+// this machine's clock and the server's agree, as a resident recv --follow
+// must after its clock is set right.
 func TestFollowWaitsOutAPassRefusedForItsTime(t *testing.T) {
+	for _, dated := range []bool{true, false} {
+		t.Run(fmt.Sprintf("dated %v", dated), func(t *testing.T) { followWaitsOutAClockOff(t, dated) })
+	}
+}
+
+func followWaitsOutAClockOff(t *testing.T, dated bool) {
+	refusal := func(err error) bool {
+		if dated {
+			return stoppedByTheDate(err)
+		}
+		return client.Code(err) == protocol.CodePassExpired
+	}
 	synctest.Test(t, func(t *testing.T) {
 		ctx := context.Background()
 		e := newMemEnv(t)
 		var off time.Duration
 		b := e.made(e.skewed(&off))
 		a := e.mailbox()
+		if !dated {
+			noDate(e)
+			e.clock.Add(protocol.PassLifetime) // the pass b kept has run out
+		}
 		off = 10 * time.Minute
-		if _, err := b.Receive(ctx); client.Code(err) != protocol.CodePassExpired || !client.Fatal(err) {
+		if _, err := b.Receive(ctx); !refusal(err) || !client.Fatal(err) {
 			t.Fatalf("one Receive 10 minutes fast: %v", err)
 		}
 		var retried []error
@@ -282,7 +300,7 @@ func TestFollowWaitsOutAPassRefusedForItsTime(t *testing.T) {
 			}
 			return nil
 		})
-		if err != nil || len(retried) != 2 || client.Code(retried[0]) != protocol.CodePassExpired || client.Code(retried[1]) != protocol.CodePassExpired {
+		if err != nil || len(retried) != 2 || !refusal(retried[0]) || !refusal(retried[1]) {
 			t.Fatalf("Follow: %v, having retried %v", err, retried)
 		}
 	})
@@ -291,14 +309,17 @@ func TestFollowWaitsOutAPassRefusedForItsTime(t *testing.T) {
 // Each drain refused for a clock signs a pass again, so the loop takes a
 // server's Retry-After on pass_expired no sooner than its own pace: a server
 // that answers Retry-After: 1 does not have the mailbox sign a pass a second.
+// Its answers carry no Date, which the client then does not check (PROTOCOL.md
+// §12.1), so the pass is what the server refuses.
 func TestFollowTakesNoRetryAfterBelowItsPaceForAPassRefusedForItsTime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newMemEnv(t)
 		var off time.Duration
 		b := e.made(e.skewed(&off))
+		e.clock.Add(protocol.PassLifetime) // the pass b kept has run out
 		off = 10 * time.Minute
 		e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
-			next.ServeHTTP(retryAfterOf{w, "1"}, r)
+			next.ServeHTTP(retryAfterOf{undated{w}, "1"}, r)
 		})
 		var at []time.Time
 		err := b.Follow(context.Background(), client.FollowOptions{}, func(_ context.Context, ev client.Event) error {
@@ -1061,11 +1082,12 @@ func TestAFolderNotMountedEndsTheLoopWithNothingLost(t *testing.T) {
 }
 
 // A clock three hours behind, as at a boot before a time source sets it, ends
-// one Receive (Fatal): for a mailbox whose identity signs, its server refuses
-// the pass as pass_expired, and dates its answer later than the clock reads;
-// under a certificate, the certificate has not begun by the clock. The loop
-// waits either out: it drains again at its pace, and goes on once the clock is
-// right. The mailbox's clock and the server's are two clocks.
+// one Receive (Fatal): for a mailbox whose identity signs, at its server's
+// answer, dated more than PassSkew later than the clock reads (PROTOCOL.md
+// §12.1); under a certificate, the certificate has not begun by the clock,
+// before any call. The loop waits either out: it drains again at its pace, and
+// goes on once the clock is right. The mailbox's clock and the server's are
+// two clocks.
 func TestAClockBehindIsWaitedOutInTheLoop(t *testing.T) {
 	for _, working := range []bool{false, true} {
 		t.Run(fmt.Sprintf("working key %v", working), func(t *testing.T) {
@@ -1099,7 +1121,7 @@ func TestAClockBehindIsWaitedOutInTheLoop(t *testing.T) {
 					}
 					return nil
 				})
-				if err != nil || len(retried) != 1 || working == (client.Code(retried[0]) == protocol.CodePassExpired) {
+				if err != nil || len(retried) != 1 || working == stoppedByTheDate(retried[0]) {
 					t.Fatalf("Follow with the clock behind: %v, having retried %v", err, retried)
 				}
 			})

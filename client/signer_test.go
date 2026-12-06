@@ -803,11 +803,13 @@ func TestTheOwnersCertificateLifetimeShortensACertificate(t *testing.T) {
 // than protocol.MaxPrekeyLifetime, which no server takes, so a stolen working
 // key's statement lasts no longer than an honest one. Two clocks: the
 // recipient's statement is honest, made 8 days ahead of its own clock; the
-// sender's clock reads more than an hour behind it.
+// sender's clock reads more than an hour behind it, at a server whose answers
+// carry no Date, which the client then does not check (PROTOCOL.md §12.1).
 func TestASenderRefusesAPrekeyThatEndsFurtherAheadThanAnyServerTakes(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	a, b := e.mailbox(), e.mailbox()
+	noDate(e)
 	opt := e.opts()
 	opt.Now = func() time.Time { return e.clock.Now().Add(-protocol.MaxSkew - time.Minute) }
 	behind, err := client.Open(a.Dir(), opt)
