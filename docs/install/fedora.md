@@ -30,7 +30,7 @@ The [dromas-dev/packages](https://github.com/dromas-dev/packages) project builds
    sudo dnf install dromas
    ```
 
-When a new release is published, `dnf upgrade` installs it.
+When a new release is published, `dnf upgrade` installs it and restarts each running `dromas@` user service, so that `recv` runs the new release. On RHEL, AlmaLinux, and Rocky Linux 8, an upgrade doesn't restart the service, so run `systemctl --user restart 'dromas@*'` after each upgrade.
 
 ## Install from a package
 

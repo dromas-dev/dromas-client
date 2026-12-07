@@ -105,10 +105,19 @@ nfpms:
     license: Apache-2.0
     section: net
     mtime: "{{ .CommitDate }}"
+    # An upgrade restarts each running dromas@ user service: the .deb's
+    # postinst and the .rpm's %posttrans (packaging/deb, packaging/rpm). The
+    # .apk restarts nothing, as Alpine's own packages do.
+    overrides:
+      deb:
+        scripts:
+          postinstall: packaging/deb/postinst
     # An rpm's header names the host that built it, nFPM's own hostname by
     # default: one name for every build, so the rebuild matches.
     rpm:
       buildhost: localhost
+      scripts:
+        posttrans: packaging/rpm/posttrans
     contents:
       - src: packaging/systemd/dromas@.service
         dst: /usr/lib/systemd/user/dromas@.service

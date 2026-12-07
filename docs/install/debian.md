@@ -35,7 +35,7 @@ The [dromas-dev/packages](https://github.com/dromas-dev/packages) project builds
    sudo apt update && sudo apt install dromas
    ```
 
-When a new release is published, `apt upgrade` installs it.
+When a new release is published, `apt upgrade` installs it and restarts each running `dromas@` user service, so that `recv` runs the new release.
 
 ## Install from a package
 
