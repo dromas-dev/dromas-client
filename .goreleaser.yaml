@@ -109,6 +109,17 @@ nfpms:
     # default: one name for every build, so the rebuild matches.
     rpm:
       buildhost: localhost
+    # An upgrade restarts each running dromas@ user service, each format by
+    # its distribution's own mechanism: debhelper's user-restart autoscript in
+    # the .deb's postinst, systemd's %systemd_user_postun_with_restart in the
+    # .rpm's %postun. The .apk restarts nothing, as Alpine's own packages do.
+    overrides:
+      deb:
+        scripts:
+          postinstall: packaging/deb/postinst
+      rpm:
+        scripts:
+          postremove: packaging/rpm/postun
     contents:
       - src: packaging/systemd/dromas@.service
         dst: /usr/lib/systemd/user/dromas@.service

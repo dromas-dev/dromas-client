@@ -1,0 +1,16 @@
+#!/bin/sh
+# The .deb's postinst: on an upgrade (configure with the version it
+# replaces), restart each running dromas@ user service onto the new binary,
+# as debhelper's postinst-systemd-user-restart autoscript does. A first
+# install starts nothing, and nothing is enabled. deb-systemd-invoke takes
+# unit names, so the instances are named by a glob.
+set -e
+
+if [ "$1" = "configure" ] && [ -n "$2" ]; then
+	if [ -z "$DPKG_ROOT" ] && [ -d /run/systemd/system ]; then
+		deb-systemd-invoke --user daemon-reload >/dev/null || true
+		deb-systemd-invoke --user restart 'dromas@*.service' >/dev/null || true
+	fi
+fi
+
+exit 0
