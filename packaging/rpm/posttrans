@@ -1,0 +1,16 @@
+#!/bin/sh
+# The .rpm's %posttrans: restart each running dromas@ user service onto the
+# new binary. It names the running instances itself, by the loop that
+# deb-systemd-invoke and systemd's shell systemd-update-helper (before
+# systemd 263) both run: each user manager's try-restart of the glob.
+# systemd 263's update-helper expands a template to its instances itself, so
+# once the supported releases ship it, this becomes the
+# %systemd_user_postun_with_restart macro. %posttrans runs on a first install
+# too, where try-restart, which restarts only running units, starts nothing;
+# and nothing is enabled.
+if [ -d /run/systemd/system ]; then
+	for uid in $(systemctl list-units --no-legend --plain 'user@*.service' | sed -n 's/^user@\([0-9]*\)\.service.*/\1/p'); do
+		systemctl --user -M "$uid@" try-restart 'dromas@*.service' >/dev/null 2>&1 || :
+	done
+fi
+exit 0

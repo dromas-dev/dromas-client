@@ -1,9 +1,0 @@
-#!/bin/sh
-# The .rpm's %postun: on an upgrade ($1 is 1 or more), mark each running
-# dromas@ user service for restart, the body of systemd's
-# %systemd_user_postun_with_restart macro. systemd's file trigger on
-# /usr/lib/systemd/user restarts the marked units at the end of the
-# transaction. Nothing on removal.
-if [ "$1" -ge 1 ] && [ -x /usr/lib/systemd/systemd-update-helper ]; then
-	/usr/lib/systemd/systemd-update-helper mark-restart-user-units dromas@.service || :
-fi
