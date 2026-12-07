@@ -134,7 +134,7 @@ The `.deb` and `.rpm` packages install a systemd user unit, `dromas@.service`, b
 
 To check the service, run `systemctl --user status dromas@default`. To read its log, run `journalctl --user -u dromas@default`.
 
-An upgrade of the `.deb` package restarts each running `dromas@` user service, so that `recv` runs the new release.
+An upgrade of the `.deb` package, or of the `.rpm` package on Fedora and RHEL, restarts each running `dromas@` user service, so that `recv` runs the new release. On RHEL, AlmaLinux, and Rocky Linux 8, an upgrade doesn't restart the service, so run `systemctl --user restart 'dromas@*'` after each upgrade.
 
 systemd treats exit status 0 or 3, or an exit because of `SIGHUP`, `SIGINT`, `SIGTERM`, or `SIGPIPE`, as a clean exit. The unit restarts `recv` 30 seconds after exit status 3, which means that `dromas status` lists something for you to look at, and 30 seconds after any exit that isn't clean. It doesn't restart `recv` after exit status 2 or 4, because a restart would hit the same error, or after any other clean exit. Fix the cause, then run `systemctl --user restart dromas@default`.
 
