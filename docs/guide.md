@@ -134,6 +134,8 @@ The `.deb` and `.rpm` packages install a systemd user unit, `dromas@.service`, b
 
 To check the service, run `systemctl --user status dromas@default`. To read its log, run `journalctl --user -u dromas@default`.
 
+An upgrade of the `.deb` package restarts each running `dromas@` user service, so that `recv` runs the new release.
+
 systemd treats exit status 0 or 3, or an exit because of `SIGHUP`, `SIGINT`, `SIGTERM`, or `SIGPIPE`, as a clean exit. The unit restarts `recv` 30 seconds after exit status 3, which means that `dromas status` lists something for you to look at, and 30 seconds after any exit that isn't clean. It doesn't restart `recv` after exit status 2 or 4, because a restart would hit the same error, or after any other clean exit. Fix the cause, then run `systemctl --user restart dromas@default`.
 
 ### Alpine Linux
@@ -166,6 +168,8 @@ The `.apk` package installs an OpenRC user service, `/etc/user/init.d/dromas`, b
 To check the service, run `rc-service -U dromas status`. The service sends `recv`'s output to syslog with the service's name as its tag, `dromas` or `dromas.<profile>`, which goes to `/var/log/messages` by default.
 
 The service restarts `recv` 30 seconds after `recv` exits, regardless of the exit status. After 5 starts within 30 minutes, the service stops and stays stopped. Fix the cause, then run `rc-service -U dromas restart`.
+
+An upgrade of the `.apk` package doesn't restart the service. After an upgrade, run `rc-service -U dromas restart` for each mailbox's service.
 
 ### macOS
 
