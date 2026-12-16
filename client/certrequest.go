@@ -255,6 +255,15 @@ func (b *Mailbox) InstallCertificate(ctx context.Context, sig []byte) (*protocol
 		if err != nil {
 			return nil, fmt.Errorf("the request's working key: %w", err)
 		}
+		// The key kept is the one certified, read as worker will read it.
+		if err := checkPrivateFile(stem); err != nil {
+			return nil, err
+		}
+		if key, err := protocol.ParseKey(file); err != nil {
+			return nil, fmt.Errorf("the request's working key: %w", err)
+		} else if !key.PublicKey().Equal(cert.WorkingKey()) {
+			return nil, refuse("the request's working key %s is not the key its certificate certifies: dromas cert request makes a new request", stem)
+		}
 		if err := b.writeWork(file, cert); err != nil {
 			return nil, err
 		}
