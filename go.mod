@@ -4,7 +4,6 @@ go 1.27.0
 
 require (
 	filippo.io/age v1.4.0
-	filippo.io/edwards25519 v1.2.0
 	github.com/BurntSushi/toml v1.6.0
 	github.com/cpuguy83/go-md2man/v2 v2.0.7
 	github.com/pb33f/libopenapi v0.45.2
@@ -21,6 +20,7 @@ require (
 )
 
 require (
+	filippo.io/edwards25519 v1.2.0 // indirect
 	filippo.io/hpke v0.4.0 // indirect
 	filippo.io/nistec v0.0.4 // indirect
 	github.com/akavel/rsrc v0.10.2 // indirect
