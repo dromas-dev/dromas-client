@@ -228,7 +228,7 @@ Every signature is an ML-DSA-87 signature (FIPS 204), made by ML-DSA.Sign and ch
 - **A signature is exactly 4,627 bytes,** the ML-DSA-87 signature size (FIPS 204 Table 2). A verifier MUST refuse a signature of any other length before it verifies the signature (FIPS 204 Section 3.6.2). A signature is carried raw in a message's plaintext (Section 9.2), and in base64 (Section 2.2) in a JSON member or a header.
 - **The context string is empty,** as RFC 9881 Section 3 leaves it. What a signature is for is in the signed bytes: each statement begins with a tag line that names the statement and its version, then the address of its mailbox, and an envelope is a line of JSON (Section 9.1), which no tag line is. So a signature over one kind of text never verifies as a signature over another kind, or over another mailbox's text.
 - **A signer MUST NOT sign with HashML-DSA** (FIPS 204 Section 5.4), which RFC 9881 Section 8.3 rules out too. A verifier verifies only ML-DSA.
-- **A mailbox MUST sign with the hedged variant** (FIPS 204 Section 3.4). A verifier cannot tell the hedged variant from the deterministic one, and verifies both the same way. So signing the same bytes twice gives two different signatures, and both verify.
+- **A signer MUST sign with the hedged variant** (FIPS 204 Section 3.4). A verifier cannot tell the hedged variant from the deterministic one, and verifies both the same way. So signing the same bytes twice gives two different signatures, and both verify.
 - **A signature names no key.** The signed bytes, or the object that carries them, name the signer, and a verifier verifies under that signer's key alone (Section 5.2).
 
 ### 3.3. JSON
@@ -599,7 +599,7 @@ A reader MUST separate the parts by these rules:
 
 1. **The reader verifies the signature over line 1 exactly as decrypted.** The reader reads the envelope's members from those same bytes, never from anything rebuilt.
 2. **Each part has one place, and nothing is searched for.**
-   - Line 1 ends at the plaintext's first LF.
+   - Line 1 ends at the first LF of the plaintext.
    - The 4,627 bytes after that LF are the signature.
    - The reader refuses a plaintext that has no LF, or that ends before the signature's last byte.
    - The bytes after the signature are padding, and are never parsed or shown.
@@ -1597,7 +1597,7 @@ Dromas protects a message's content from everyone but the message's recipient. D
 - **The signature is not deniable toward a recipient.** A recipient can show anyone what a sender signed. That is both an audit trail for programs that act on messages and a privacy cost. The server keeps no message signature, and can prove nothing about who sent what.
 - **A message that a mailbox cannot decrypt has no sender at all.** The server keeps no sender (Section 13). So a mailbox restored without its prekeys cannot learn whom to ask to send the message again.
 - **A reader decrypts before it verifies.** Until the signature is checked, the reader handles bytes that nobody vouched for: first age's, then the envelope's. By design, age accepts files from anyone, and a reader acks a refused message whatever the reason for the refusal, so neither the server nor the sender learns which check failed. The one exception is check 7's read of a sender's revocations, which tells the server which senders the reader has verified (Section 15.8). Each part of the plaintext has one place, and nothing is searched for (Section 9.2).
-- **No party without the signing key turns one signature into another.** ML-DSA is strongly unforgeable (FIPS 204 Section 3.1), and a signature has one length (Section 3.2). A signer's own two signatures of the same bytes differ (Section 3.2), so nothing depends on a signature having one set of bytes: a message's id is the ciphertext's hash, and a send names a prekey statement by the hash of the statement alone (Section 11.10).
+- **No party without the signing key turns one signature into another.** ML-DSA is designed so that such a party cannot make any new valid signature, even of bytes that the signer has signed (SUF-CMA, FIPS 204 Section 3.1), and a signature has one length (Section 3.2). A signer's own two signatures of the same bytes differ (Section 3.2), so nothing depends on a signature having one set of bytes: a message's id is the ciphertext's hash, and a send names a prekey statement by the hash of the statement alone (Section 11.10).
 - **Encryption with age to a public key authenticates nobody.** Only the signature inside makes a message the sender's. The padding after the signature is unsigned, and is never read.
 - **A malformed identity document is evidence of tampering, and so is an identity document that does not hash to the address.** A well-formed identity document of a key type that a reader does not verify is not evidence of tampering (Section 4.1).
 - **A refusal blocks no sender, because the sender may not have written the message.** A forgery may be the operator framing the sender. A message under a revoked certificate may be a thief's, and the thief's signature verifies.
