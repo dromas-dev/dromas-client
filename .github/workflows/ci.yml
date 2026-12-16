@@ -152,7 +152,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'schedule' && '[{"name":"freebsd","version":"15.1","install":"sudo pkg install -y go bash jq"},{"name":"openbsd","version":"8.0","install":"sudo pkg_add go jq openssl%3.5"},{"name":"netbsd","version":"11.0","install":"sudo pkgin -y install go jq bash"},{"name":"dragonflybsd","version":"6.4.2","install":"sudo pkg install -y go bash jq openssl"}]' || '[{"name":"freebsd","version":"15.1","install":"sudo pkg install -y go bash jq"},{"name":"openbsd","version":"8.0","install":"sudo pkg_add go jq openssl%3.5"}]') }}
+        os: ${{ fromJSON(github.event_name == 'schedule' && '[{"name":"freebsd","version":"15.1","install":"sudo pkg install -y go bash jq"},{"name":"openbsd","version":"8.0","install":"sudo pkg_add go jq openssl%3.5"},{"name":"netbsd","version":"11.0","install":"sudo pkgin -y install go jq bash"},{"name":"dragonflybsd","version":"6.4.2","install":"sudo pkg install -y go bash jq && sudo pkg upgrade -y openssl"}]' || '[{"name":"freebsd","version":"15.1","install":"sudo pkg install -y go bash jq"},{"name":"openbsd","version":"8.0","install":"sudo pkg_add go jq openssl%3.5"}]') }}
     name: test (${{ matrix.os.name }})
     runs-on: ubuntu-26.04
     # Twice the slowest VM's usual run, DragonFly's in the daily run, whose cold
@@ -194,16 +194,19 @@ jobs:
         env:
           INSTALL: ${{ matrix.os.install }}
         # The tests of the vectors by stock tools need OpenSSL 3.5 or later as
-        # openssl. On OpenBSD and DragonFly the base system's openssl is
-        # LibreSSL, which has no ML-DSA: on OpenBSD the openssl%3.5 package
-        # installs OpenSSL 3.5 as eopenssl35 (the port security/openssl/3.5),
-        # linked here as openssl in a directory each step puts first; on
-        # DragonFly DPorts' openssl package installs it as openssl in
-        # /usr/local/bin, which each step puts first. On NetBSD, in each step,
-        # pkgsrc's bin goes first, and before it the versioned Go package's
-        # bin: pkgsrc's go is a meta package that links no go command.
+        # openssl. On OpenBSD the base system's openssl is LibreSSL, which has
+        # no ML-DSA: the openssl%3.5 package installs OpenSSL 3.5 as
+        # eopenssl35 (the port security/openssl/3.5), linked here as openssl
+        # in a directory each step puts first. On DragonFly the image's
+        # openssl package, in /usr/local/bin, which each step puts first, is
+        # OpenSSL 3.0: pkg upgrade moves it to DPorts' OpenSSL 3.5 and
+        # reinstalls each package linked to its libraries (pkg-upgrade(8)),
+        # rsync among them, which the action syncs the workspace with. On
+        # NetBSD, in each step, pkgsrc's bin goes first, and before it the
+        # versioned Go package's bin: pkgsrc's go is a meta package that links
+        # no go command.
         run: |
-          $INSTALL
+          eval "$INSTALL"
           if [ -x /usr/local/bin/eopenssl35 ]; then mkdir -p "$HOME/openssl/bin" && ln -sf /usr/local/bin/eopenssl35 "$HOME/openssl/bin/openssl"; fi
           for d in /usr/local/bin /usr/pkg/bin /usr/pkg/go1*/bin "$HOME/openssl/bin"; do if [ -d "$d" ]; then PATH=$d:$PATH; fi; done
           uname -a; go version; openssl version; jq --version; bash --version | head -1
