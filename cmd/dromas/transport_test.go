@@ -347,8 +347,6 @@ func TestNoRouteOfACommandFollowsARedirect(t *testing.T) {
 		"dromas revocation publish":   {{args: toB}},
 		"dromas revocation keep":      {{none: "it keeps a record it is handed", args: func(a, _ *client.Mailbox) []string { return []string{recordOf(t, a)} }}},
 		"dromas revocation ask":       {{args: toA}},
-		"dromas agent start":          {{notRun: "it runs ssh-agent on this machine until it is stopped"}},
-		"dromas agent add":            {{notRun: "it adds a key to the ssh-agent of this machine"}},
 	}
 	statuses := []int{http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect}
 	turn := 0

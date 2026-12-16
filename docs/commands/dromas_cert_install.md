@@ -4,10 +4,11 @@ check the certificate of the last request, and renew under it
 
 ### Synopsis
 
-Check the certificate in the file, as ssh-keygen -s writes one for the request
-dromas cert request printed last, and publish a new prekey under it. The
-certificate is checked by every rule a verifier holds it to, for this mailbox's
-working key, at a serial no lower than the request's.
+Check the signature in the file, as openssl pkeyutl writes one when the
+request's command signs the certificate of the request dromas cert request
+printed last, and publish a new prekey under that certificate. The certificate is checked by every rule a
+verifier holds it to, for this mailbox's working key, at a serial no lower than
+the request's.
 
 A certificate that began less than an hour ago is refused until that hour has
 passed. A certificate is refused, too, where the identity has revoked
@@ -27,9 +28,6 @@ dromas cert install <file>
 ### Options inherited from parent commands
 
 ```
-      --add-keys-to-agent time                  after a passphrase unlocks the identity's key, add the key to the agent: no, yes, or the time the agent keeps it, as ssh_config's AddKeysToAgent: $DROMAS_ADD_KEYS_TO_AGENT
-      --agent socket                            the socket of the ssh-agent that holds the identity's key, read as ssh_config's IdentityAgent (a path, $VAR, SSH_AUTH_SOCK or none): $DROMAS_AGENT, or $XDG_RUNTIME_DIR/dromas/agent.sock, or dromas/agent.sock in the user's cache directory, and none on Windows
-      --askpass program                         a program that prints the identity key's passphrase, as ssh's SSH_ASKPASS: $DROMAS_ASKPASS
       --base-dir directory                      the directory of the mailbox's state, and the default of each path below
       --ca-file file                            trust only the certificates in this PEM file for the server's TLS certificate, in place of the system's CAs: $DROMAS_CA_FILE
       --certificate-lifetime time               how long each certificate this mailbox makes is valid (valid before minus valid after): a time above 7d1h and at most 45d1h, as in 30d: $DROMAS_CERTIFICATE_LIFETIME, or the longest the server accepts
@@ -37,7 +35,7 @@ dromas cert install <file>
       --identity-file file                      the identity key file: <base-dir>/identity
       --inbox-dir directory                     the directory of inbox/, apart from the mailbox's other messages: <mail-dir>/inbox
       --mail-dir directory                      the directory of inbox/, held/, refused/ and sent/
-      --no-prompt[=true|false]                  never ask for the identity key's passphrase at a terminal: $DROMAS_NO_PROMPT
+      --no-prompt[=true|false]                  never ask at a terminal for the passphrase of an identity key file that age -p wrapped: $DROMAS_NO_PROMPT
       --prekey-lifetime time                    how long each new prekey is valid: a time, as dromas prekey lifetime --help describes
       --profile profile                         read this profile's config file, in the config directory: $DROMAS_PROFILE, or default
       --rotating-keys-dir directory             the directory of prekeys/, work/ and tls-ticket, which need no backup: <base-dir>/keys

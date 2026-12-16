@@ -252,7 +252,7 @@ func TestADrainIsBounded(t *testing.T) {
 	t.Run("bytes", func(t *testing.T) {
 		e := newEnv(t)
 		a, b := e.mailbox(), e.mailbox()
-		client.SetDrainLimits(t, 1000, 30000, 100) // each message below is 13,312 bytes of ciphertext
+		client.SetDrainLimits(t, 1000, 20000, 100) // each message below is 13,312 bytes of ciphertext
 		for range 4 {
 			send(t, a, b, strings.Repeat("x", 2500))
 		}
