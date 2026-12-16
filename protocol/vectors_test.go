@@ -553,13 +553,10 @@ func bech32Of(hrp, data string) string {
 	return out
 }
 
-// TestVectorSignatures checks Go's signatures are byte-identical to the
-// ssh-keygen ones in the vectors: Ed25519 is deterministic, and a signature
-// under a kept certificate carries that certificate's bytes. A signs under its
-// certificate, B by its identity, and each identity signs its own
-// revocations.
-// A revocation of the address, the identity's own signature over fixed text,
-// is made by Go as generate.sh made it.
+// TestVectorSignatures checks that Go makes the revocation of A's address,
+// the identity's own signature over fixed text, as generate.sh made it with
+// ML-DSA-87's deterministic variant, and that each signature in the vectors is
+// SignatureSize bytes.
 func TestVectorSignatures(t *testing.T) {
 	a := vectorIdentity(t, "a")
 	if !bytes.Equal(RevocationStatement(a.Address()), read(t, "a/revoke.txt")) {
