@@ -103,7 +103,7 @@ func FuzzEnvelopeSender(f *testing.F) {
 			if s != nil {
 				t.Fatalf("refused, with %+v beside it", s)
 			}
-			if !isRefusal(err, RefusedInvalidEnvelope) && !isRefusal(err, RefusedInvalidIdentity) && !isRefusal(err, RefusedInvalidSignature) {
+			if !isRefusal(err, RefusedInvalidEnvelope) && !isRefusal(err, RefusedInvalidIdentity) {
 				t.Fatalf("refused as %v", err)
 			}
 			return
@@ -131,9 +131,16 @@ func FuzzEnvelopeSender(f *testing.F) {
 			t.Fatalf("the document %q is not the bytes whose one encoding the line holds, %s", doc, raw)
 		}
 		// A certificate and its signature come together, each the bytes
-		// whose one encoding the line holds, or neither does.
+		// whose one encoding the line holds, or neither does; any other
+		// pair is marked, and neither is read.
 		if (len(s.cert) == 0) != (len(s.certSig) == 0) {
 			t.Fatal("a certificate without its signature, or the other way")
+		}
+		if s.notPair {
+			if len(s.cert) != 0 {
+				t.Fatal("a certificate read from a pair that is not one")
+			}
+			return
 		}
 		for name, b := range map[string][]byte{"certificate": s.cert, "certificate_signature": s.certSig} {
 			raw, ok := fields[name]

@@ -464,6 +464,10 @@ line "$A" "$B" "$ID_A\\n" "$CERT_A" "$CERT_A_SIG" > "$L"; refuse refuse-identity
 line "$A" "$B" "$ID_A\\u0000" "$CERT_A" "$CERT_A_SIG" > "$L"; refuse refuse-identity-ending-in-a-nul "$L" a-work
 printf '{"v":1,"from":null,"to":"%s","sent_at":"%s","msg_id":"%s","identity":"%s","certificate":"%s","certificate_signature":"%s","body":"hello"}\n' "$B" "$NOW" "$MSG_ID" "$ID_A" "$CERT_A" "$CERT_A_SIG" > "$L"; refuse refuse-from-null "$L" a-work # null is a member left out: it names no sender
 line "$(address < mldsa/identity/truncated.doc)" "$B" "$(b64 < mldsa/identity/truncated.doc)" > "$L"; refuse refuse-identity-truncated "$L" a      # A's document with its last byte cut: no document
+# Check 4 judges the document and from before the certificate and its signature, so each of these is refused for its
+# identity, beside a certificate whose signature is empty.
+line "$(address < mldsa/identity/truncated.doc)" "$B" "$(b64 < mldsa/identity/truncated.doc)" "$CERT_A" "" > "$L"; refuse refuse-identity-truncated-beside-a-certificate-without-its-signature "$L" a-work
+line "$B" "$B" "$ID_A" "$CERT_A" "" > "$L"; refuse refuse-from-is-not-the-identity-beside-a-certificate-without-its-signature "$L" a-work
 line "$(address < mldsa/identity/parameters-null.doc)" "$B" "$(b64 < mldsa/identity/parameters-null.doc)" > "$L"; refuse refuse-identity-with-null-parameters "$L" a
 line "$A" "$A" "$ID_A" "$CERT_A" "$CERT_A_SIG" > "$L"; refuse refuse-to-another-mailbox "$L" a-work
 # The layout. Each part has one place, and nothing is searched for.
