@@ -92,7 +92,7 @@ The directory that holds `inbox/`, `held/`, `refused/`, and `sent/`. The mailbox
 - Default: `<base-dir>/identity`
 - Flag: `--identity-file`
 
-The identity's private key, as an OpenSSH key file. The identity is the mailbox's address, so back up this file. Like ssh, `dromas` rejects the file if other users can access it.
+The identity's private key, as a PEM file of its seed that `openssl` reads. The identity is the mailbox's address, so back up this file. Like ssh, `dromas` rejects the file if other users can access it.
 
 ### `rotating-keys-dir`
 

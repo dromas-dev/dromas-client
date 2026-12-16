@@ -17,8 +17,8 @@ import (
 //     which must hash to the address. A pin always wins over what the server
 //     sends later.
 //   - The prekey statement must be signed by that identity, or by a working
-//     key it certified under a certificate valid now, in the peer's prekey
-//     namespace, and name the peer. One whose key is an age recipient of a
+//     key it certified under a certificate valid now, carried beside it, and
+//     name the peer and its signer's rank. One whose key is an age recipient of a
 //     type this client cannot encrypt to is refused with its own code,
 //     RefusedPrekeyType.
 //   - Its certificate, where it is under one, may not be one the peer's
