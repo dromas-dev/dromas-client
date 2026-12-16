@@ -25,19 +25,19 @@ import (
 // Nothing in the module signs but this package: no other file outside
 // protocol and sshsig, which make signatures for whoever holds a key, calls
 // one of their signing functions, or a method that signs (an ssh.Signer's
-// Sign or SignWithAlgorithm, a certificate's SignCert). So a mailbox's keys sign
-// only through Identity and Work, and every signature is refused once the
-// mailbox is finished, however a new path reaches one. internal/forge signs as a
-// test's operator does, as a _test.go file may, so it is read as one: no
-// file but a test imports it.
+// Sign or SignWithAlgorithm, a certificate's SignCert, an ML-DSA key's Sign
+// or SignDeterministic). So a mailbox's keys sign only through Identity and
+// Work, and every signature is refused once the mailbox is finished, however
+// a new path reaches one. internal/forge signs as a test's operator does, as
+// a _test.go file may, so it is read as one: no file but a test imports it.
 func TestOnlySignSigns(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join("..", "..", "..")
 	signing := map[string][]string{
-		"protocol": {"Sign", "NewCertificate", "SignRevocation", "SignRevokedCertificates", "NewPass", "SignEnvelope"},
+		"protocol": {"Sign", "NewCertificate", "SignRevocation", "SignRevokedCertificates", "NewPass", "SignEnvelope", "SignMLDSA"},
 		"sshsig":   {"Sign"},
 	}
-	methods := []string{"Sign", "SignWithAlgorithm", "SignCert"}
+	methods := []string{"Sign", "SignWithAlgorithm", "SignCert", "SignDeterministic"}
 	files := 0
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -76,6 +76,49 @@ func TestOnlySignSigns(t *testing.T) {
 				t.Errorf("%s: calls %s.%s: a mailbox signs only through package sign", rel, pkg.Name, sel.Sel.Name)
 			} else if slices.Contains(methods, sel.Sel.Name) {
 				t.Errorf("%s: calls a method %s: a mailbox signs only through package sign", rel, sel.Sel.Name)
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files < 20 {
+		t.Fatalf("read %d files: the walk found too few to have read the module", files)
+	}
+}
+
+// Every signature the module makes is hedged (FIPS 204 §3.4): no file but a
+// test, in any package, protocol and this one included, calls an ML-DSA key's
+// SignDeterministic. The vectors are signed deterministically by OpenSSL, in
+// testdata/vectors/generate.sh.
+func TestNothingSignsDeterministically(t *testing.T) {
+	t.Parallel()
+	root := filepath.Join("..", "..", "..")
+	files := 0
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == ".git" || d.Name() == "testdata" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		files++
+		f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "SignDeterministic" {
+				rel, _ := filepath.Rel(root, path)
+				t.Errorf("%s: names SignDeterministic: every signature is hedged", rel)
 			}
 			return true
 		})
