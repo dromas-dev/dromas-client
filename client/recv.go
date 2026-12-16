@@ -634,12 +634,13 @@ type verdict struct {
 //     (prekeyIdentities), of a file with exactly one
 //     native recipient stanza, counted before anything is decrypted
 //     (decrypt, oneNative).
-//  2. What came out is an envelope line and then a signature block.
+//  2. What came out is an envelope line and then a signature of its signer's
+//     key type's length.
 //  3. The envelope is one JSON object, as protocol.Unmarshal reads one.
 //  4. The line carries the sender's identity document, and its from is that
 //     document's hash.
-//  5. The signature over the line as decrypted, in this mailbox's message
-//     namespace, by that identity or a working key it certified.
+//  5. The signature over the line as decrypted, by that identity or by the
+//     working key of the certificate the envelope carries, which it certified.
 //  6. The rest of the envelope: version 1, to is this mailbox, msg_id in its
 //     form, and sent_at no older than protocol.TTL and at most
 //     protocol.MaxSkew ahead.

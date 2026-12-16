@@ -180,8 +180,7 @@ func (e *cli) mailbox() (*client.Mailbox, error) {
 // command line is known to be one that runs.
 func (e *cli) environment(c *cobra.Command) error {
 	// A record is published from anywhere: it needs a server, and no mailbox.
-	none := c.Name() == "publish" && c.Flags().Changed("record") ||
-		c.Name() == "start" && c.Parent().Name() == "agent"
+	none := c.Name() == "publish" && c.Flags().Changed("record")
 	for name, set := range map[string]*bool{"no-prompt": &e.flags.noPromptSet, "unsafe-inbox-permissions": &e.flags.unsafeInboxSet, "unsafe-state-permissions": &e.flags.unsafeStateSet} {
 		if f := c.Flag(name); f != nil {
 			*set = f.Changed
