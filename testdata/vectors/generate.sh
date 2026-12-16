@@ -445,7 +445,7 @@ line "$A" "$B" "$ID_A" "$(b64 < cert/bad-ended.cert)" "$(b64 < cert/bad-ended.ce
 line "$A" "$B" "$ID_A" "$(b64 < cert/bad-certifies-the-identity.cert)" "$(b64 < cert/bad-certifies-the-identity.cert.sig)" > "$L"; refuse refuse-certificate-of-the-identity-key "$L" a      # the identity's own signature, under a certificate of its own key above A's revocation of certificates
 line "$A" "$B" "$ID_A" "$(b64 < cert/bad-working-key-of-another-type.cert)" "$(b64 < cert/bad-working-key-of-another-type.cert.sig)" > "$L"; refuse refuse-working-key-of-another-type "$L" other-65      # unsupported_key_type, before the signature, whose length is ML-DSA-65's
 line "$A" "$B" "$ID_A" "$CERT_A" "" > "$L"; refuse refuse-certificate-without-its-signature "$L" a-work
-line "$A" "$B" "$ID_A" "$CERT_A" "$CERT_A_SIG" | sed 's/"certificate":"[^"]*",//' > "$L"; refuse refuse-certificate-signature-without-its-certificate "$L" a-work
+line "$A" "$B" "$ID_A" "$CERT_A" "$CERT_A_SIG" | sed 's/"certificate":"[^"]*",//' > "$L"; refuse refuse-certificate-signature-without-its-certificate "$L" a      # the identity's own signature: only the rule that the two come together refuses it
 line "$A" "$B" "$ID_A" > "$L"; refuse refuse-signed-by-a-working-key-with-no-certificate "$L" a-work
 sed 's/"body":"hello"/"body":"hellp"/' "$GOOD_LINE" > "$L"; cat "$L" "$GOOD_SIG" > plain/refuse-line-changed-after-signing.txt
 { cat "$GOOD_LINE"; flip < "$GOOD_SIG"; } > plain/refuse-signature-flipped.txt
