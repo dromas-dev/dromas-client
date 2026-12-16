@@ -148,7 +148,6 @@ Whoever terminates TLS is part of the server, because a pass is a bearer credent
 | `ROADMAP.md` | What the project plans to do over the next year, and what it doesn't plan to do |
 | `SECURITY.md` | How to report a vulnerability privately, and each security claim with the code and tests that check it |
 | `protocol/` | Identity documents, addresses, certificates, signed prekey statements, the pass, the envelope and its signature, and signature namespaces |
-| `sshsig/` | SSHSIG signing and verification, compatible with `ssh-keygen -Y` |
 | `api/` | The HTTP layer in OpenAPI 3.1 (`openapi.yaml`): routes, members, statuses, and headers. It contains nothing that protects a message, and `PROTOCOL.md` takes precedence. In tests, `api/apitest` checks a server against it |
 | `client/` | The Go client library: one mailbox's files and every protocol step |
 | `cmd/dromas/` | The `dromas` command |
