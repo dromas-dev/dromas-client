@@ -11,7 +11,7 @@ Dromas carries end-to-end encrypted, sender-authenticated messages between progr
 - A mailbox signs with its identity, or with a *working key* that the identity certified to sign in the identity's place. With a working key, the identity can be kept away from daily work (Section 5).
 - The server stores ciphertext. The server holds no private key, no plaintext, and no signature over any message.
 
-The keys, and the objects that each key signs (Sections 4 to 6, 10):
+The keys, and the objects that each key signs (Sections 4 to 7, 10):
 
 ```mermaid
 flowchart LR
@@ -58,7 +58,7 @@ This document specifies the formats, the meaning of each HTTP operation, and the
 - **`testdata/vectors/` contains the conformance vectors (Section 16).**
 - **`PRECEDENTS.md` sets each design decision beside the published standards and deployed systems that make the same decision.**
 
-A reviewer of the cryptography needs Sections 2.2, 3 to 6, 8 to 10, 12.1, 12.3, 12.4, and 15. The other sections give the sender key types (Section 7), the HTTP API (Section 11), a client's other behavior (the rest of Section 12), what a server stores (Section 13), and compatibility (Section 14).
+A reviewer of the cryptography needs Sections 2.2, 3 to 10, 12.1, 12.3, 12.4, and 15. The other sections give the HTTP API (Section 11), a client's other behavior (the rest of Section 12), what a server stores (Section 13), and compatibility (Section 14).
 
 ## 2. Conventions
 
@@ -72,12 +72,12 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 - **Grammar.** Each text's form is given in ABNF (RFC 5234), in the section that defines the text, right after the prose that introduces the text.
   - A string in quotes matches in any ASCII case. A string written `%s"…"` matches exactly (RFC 7405).
-  - The grammar uses the core rules by name (RFC 5234 Appendix B: `ALPHA`, `DIGIT`, `DQUOTE`, `LF`, `SP`).
+  - The grammar uses the core rules by name (RFC 5234 Appendix B: `ALPHA`, `DIGIT`, `DQUOTE`, `LF`, `OCTET`, `SP`).
   - The grammar also uses these rules by name: `full-date`, `time-hour` and `time-minute` (RFC 3339 §5.6), `OWS` and `BWS` (RFC 9110 §5.6.3), and `IPv6address` (RFC 3986 §3.2.2).
   - Appendix B collects every rule.
 - A *line* ends in LF (0x0A). A text "of N lines" is exactly N lines. Such a text contains no CR, and nothing follows its last LF.
-- `‖` is concatenation. `str(x)` is a uint32 big-endian length followed by the bytes of `x` (RFC 4251 §5).
-- An **address** is written as `d_` followed by 64 characters of base64url (RFC 4648 §5) without padding: the rule `address` (Section 4.2). An address has this form wherever it appears: a path, a statement, an envelope, a namespace, a certificate's principal.
+- `‖` is concatenation.
+- An **address** is written as `d_` followed by 64 characters of base64url (RFC 4648 §5) without padding: the rule `address` (Section 4.2). An address has this form wherever it appears: a path, a statement, an envelope.
 - A **time** is an RFC 3339 timestamp in UTC, to the second, with no leap second. A text with a second of `60` is not a time. An object that ends at a time is valid while a clock reads before that time. At that second, the object has ended.
 
   ```abnf
@@ -91,7 +91,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
   serial = %x31-39 *15DIGIT   ; no leading zero
   ```
 
-- **base64** is standard base64 (RFC 4648 §4) in its one encoding: padded, with the unused bits of the last character zero. In this one encoding, encoding the decoded bytes again gives the same text. Two places differ from this definition, and each says so: the armour of a signature (Section 3.2) and an adopt key (Section 11.16).
+- **base64** is standard base64 (RFC 4648 §4) in its one encoding: padded, with the unused bits of the last character zero. In this one encoding, encoding the decoded bytes again gives the same text. One place differs from this definition, and says so: an adopt key (Section 11.16).
 
   ```abnf
   base64            = *( 4base64-char ) [ base64-final ]
@@ -104,7 +104,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
                     / "0" / "4" / "8"   ; its value a multiple of 4
   base64-char-by-16 = %s"A" / %s"Q" / %s"g" / %s"w"   ; its value a multiple of 16
   ```
-- In a namespace or a statement, `<A>` is the address of the signing mailbox.
+- In a statement, `<A>` is the address of the signing mailbox.
 - In a route, `<A>` is the address of the mailbox that the call is about. The call is either a mailbox's call about itself, or anyone's lookup or revocation call (Sections 11.8, 11.15). `<B>` is the address of a message's recipient. A sender sends to `<B>` (Section 11.10), and the recipient calls the other message routes as itself (Sections 11.11 to 11.14).
 
 ### 2.3. Terms
@@ -124,17 +124,17 @@ Where this document uses a term below as a defined term, the term has the sense 
 **Keys**
 
 - **Identity key**, **the identity:** a mailbox's long-term signing key (Section 4.1).
-- **Identity document `D`:** the two-line text that contains the identity's public key (Section 4.1).
+- **Identity document `D`:** the bytes that name the identity's public key: a tag line, then the key as a SubjectPublicKeyInfo (Section 4.1).
 - **Address:** the SHA-384 of the identity document (Section 4.2).
-- **Working key:** a key that the identity certifies to sign in the identity's place (Section 5.2).
-- **Certificate:** the OpenSSH user certificate by which the identity certifies a working key (Section 5.2). A certificate's **certificate serial** is the certificate's serial field.
-- **The protocol's maximum:** the longest that any certificate may run, 45 days and the skew allowance (3,891,600 seconds), measured as `valid before` less `valid after` (Section 5.2).
+- **Working key:** a key that the identity certifies to sign in the identity's place (Section 7).
+- **Certificate:** the statement by which the identity certifies a working key, together with the identity's signature over the statement (Section 7). A certificate's **certificate serial** is the statement's serial, on line 3.
+- **The protocol's maximum:** the longest that any certificate may run, 45 days and the skew allowance (3,891,600 seconds), measured as `valid before` less `valid after` (Section 7).
 - **The server's maximum:** the longest that a certificate the server accepts may run, given as the server's `max_certificate_lifetime_seconds` (Section 11.18). The server's maximum is at most the protocol's maximum.
 - **Stolen:** of a key or a pass, possessed by a party that the owner did not give the key or pass to (Sections 12.6, 15.5).
 
 **Signers and statements**
 
-- **Statement:** a fixed-form text that a key signs (Section 3.2): a prekey statement (Section 6), a pass (Section 8) or a revocation statement (Section 10).
+- **Statement:** a fixed-form text that a key signs (Section 3.2): a prekey statement (Section 6), a certificate (Section 7), a pass (Section 8) or a revocation statement (Section 10).
 - **Signer:** the signing key of a prekey statement, a pass or a message, which is either the identity key or a certificate (Section 5). A signer's **rank** is the number that Section 5 gives the signer.
 - **Prekey:** a mailbox's age encryption key, which a prekey statement contains (Section 6).
 - **Prekey statement:** the statement that contains a prekey (Section 6). A prekey statement's **prekey serial** is the statement's serial, `p`.
@@ -208,66 +208,28 @@ Where this document uses a term below as a defined term, the term has the sense 
 | Name | Role | Specification |
 |---|---|---|
 | age v1 | encryption to a prekey: `mlkem768x25519`, the hybrid ML-KEM-768 + X25519 recipient | C2SP age v1.1.0, read 2026-11-02, whose KEM is MLKEM768-X25519 from draft-ietf-hpke-pq-03 |
-| Ed25519 | the identity key of types `ssh-ed25519` and `sk-ssh-ed25519@openssh.com`; a working key of type `ssh-ed25519` | RFC 8032 |
-| ECDSA P-256 | the identity key of types `ecdsa-sha2-nistp256` and `sk-ecdsa-sha2-nistp256@openssh.com`; a working key of type `ecdsa-sha2-nistp256` | FIPS 186-5, RFC 5656 |
-| OpenSSH security key | the identity key of types `sk-ecdsa-sha2-nistp256@openssh.com` and `sk-ssh-ed25519@openssh.com`: the key's wire form, and what its signature covers | OpenSSH `PROTOCOL.u2f`, read 2026-11-23 |
-| SSHSIG | every signature other than a certificate's own: the signer's signature over SHA-512 of the message, in a namespace | OpenSSH 10.6p1 `PROTOCOL.sshsig` |
-| SSH public key text | `<key type> <base64 of the wire key>` | RFC 4253 §6.6, RFC 8709, RFC 5656 |
-| OpenSSH certificate | the certificate of a working key, with the certificate's own signature | draft-ietf-sshm-cert-03 |
+| ML-DSA-87 | every signature: the identity key's and a working key's | FIPS 204, the parameter set ML-DSA-87 |
+| SubjectPublicKeyInfo | an ML-DSA-87 public key: in the identity document, and in a certificate | RFC 5280 §4.1.2.7, RFC 9881 §2 and §4 |
 | SHA-384 | the address | FIPS 180-4 |
-| SHA-256 | a message id; the hash of a prekey statement that a send names (Section 11.10); in what a security key signs, the hash of the application and of the signed bytes | FIPS 180-4 |
+| SHA-256 | a message id; the hash of a prekey statement that a send names (Section 11.10) | FIPS 180-4 |
 | UUID | an envelope's `msg_id` | RFC 9562 |
 
 The draft that the table names for age's KEM, draft-ietf-hpke-pq-03, is the version that C2SP age v1.1.0 cites. The conformance vectors and C2SP age v1.1.0 fix the KEM's bytes for this protocol (Section 16), whatever a later draft says.
 
-Outside age, the protocol defines no keyed function. The protocol applies plain SHA-384 and SHA-256 only to public inputs: the identity document, a prekey statement, the ciphertext, and what a security key signs.
+Outside age, the protocol defines no keyed function. The protocol applies plain SHA-384 and SHA-256 only to public inputs: the identity document, a prekey statement and the ciphertext.
 
 ### 3.2. Signatures
 
-Every signature other than a certificate's own signature is an SSHSIG (`PROTOCOL.sshsig`) in one form: the bytes that `ssh-keygen -Y sign` writes. A certificate's own signature is an OpenSSH certificate signature (Section 5.2). In an SSHSIG, the signing key signs these bytes:
+Every signature is an ML-DSA-87 signature (FIPS 204), made by ML-DSA.Sign and checked by ML-DSA.Verify (FIPS 204 Algorithms 2 and 3), with the empty context string. The signed bytes are the message `M` of those two algorithms. For example, with OpenSSL, which reads the signed bytes and the keys from files:
 
-    "SSHSIG" ‖ str(namespace) ‖ str("") ‖ str("sha512") ‖ str(SHA-512(message))
+    openssl pkeyutl -sign -rawin -inkey identity.pem -in statement -out statement.sig
+    openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey identity.spki -in statement -sigfile statement.sig
 
-The signature is this blob:
-
-    "SSHSIG" ‖ u32(1) ‖ str(signing key) ‖ str(namespace) ‖ str("") ‖ str("sha512") ‖ str(signature)
-
-The blob is armoured as `ssh-signature`: the blob's base64 (Section 2.2) in lines of 70 characters, with a last line of 1 to 70 characters, between a BEGIN line and an END line.
-
-```abnf
-ssh-signature    = %s"-----BEGIN SSH SIGNATURE-----" LF
-                   signature-text
-                   %s"-----END SSH SIGNATURE-----" LF
-signature-text   = *( 2signature-line ) ( signature-even / signature-odd )
-                   ; two lines of 70 hold 35 groups of 4
-signature-line   = 70base64-char LF
-signature-even   = signature-groups LF
-signature-odd    = 68base64-char
-                   ( 2base64-char LF 2base64-char [ signature-groups ]
-                   / 2base64-char LF base64-char-by-4 "="
-                   / base64-char base64-char-by-16 LF "==" ) LF
-                   ; a group of 4 split across the last two lines
-signature-groups = *16( 4base64-char ) ( 4base64-char / base64-final )
-```
-
-- **The signing key is the signer (Section 5), in SSH wire form.** When the identity signs, the signing key is the bare identity key: the bytes of the identity document's line 2. When a working key signs, the signing key is the certificate.
-- **The signature is of the signing key's type.** For a certificate, the signature's type is the type of the key that the certificate certifies.
-  - For `ssh-ed25519`: `str("ssh-ed25519") ‖ str(R ‖ S)`, 64 bytes (RFC 8709 §6).
-  - For `ecdsa-sha2-nistp256`: `str("ecdsa-sha2-nistp256") ‖ str(mpint(r) ‖ mpint(s))` (RFC 5656 §3.1.2). Each mpint is as RFC 4251 §5 defines it, with a leading zero byte only where a set high bit needs one.
-  - For the two security-key types: the key's own type name, the plain type's signature bytes in their one form, then the flags and the counter that the security key returns (`PROTOCOL.u2f`): `str(type) ‖ str(R ‖ S)` or `str(type) ‖ str(mpint(r) ‖ mpint(s))`, then `byte(flags) ‖ u32(counter)`, and nothing after them. `type` is the key's own type, so a verifier refuses a `webauthn-sk-ecdsa-sha2-nistp256@openssh.com` signature. What the key signs is `SHA-256(application) ‖ byte(flags) ‖ u32(counter) ‖ SHA-256(signed bytes)`, with no extensions: an Ed25519 key signs these bytes, and a P-256 key signs their SHA-256.
-- **One form.** A verifier MUST parse the armour and the blob. The verifier MUST write the signature again in this form from the values it parsed. Where the written signature and the received signature differ by any byte, the verifier MUST refuse the signature before verifying the signature. So a verifier refuses every other way of writing a signature, including:
-  - another line end or line length;
-  - whitespace in the base64;
-  - a byte before the BEGIN line or after the last LF;
-  - a version other than 1, or a hash other than `sha512`;
-  - a non-empty reserved field;
-  - a NUL in a string;
-  - an integer with an unneeded leading zero byte.
-- **ECDSA's two values of s.** If (r, s) is a P-256 signature, (r, n − s) is also a P-256 signature, where n is the group's order (FIPS 186-5), a security key's included. Each of the two is a signature in the one form. A verifier MUST accept both, and a signer may write either. Anyone who has seen one of the two can write the other (Section 5.2). An Ed25519 signature has no second form.
-- **User presence.** A verifier MUST refuse a security key's signature whose flags lack user presence, bit `0x01` (`PROTOCOL.u2f`), in an SSHSIG and on a certificate. The verifier reads no other bit of the flags, and never reads the counter (Section 15.4).
-- **A bound on size.** A signature is at most 1,101 bytes. That bound is the longest signature in the one form that a mailbox of a key type of Section 4.1 can make, with the mailbox's identity or with a working key of either type under a certificate as `ssh-keygen -s` makes one. The longest is an `sk-ecdsa-sha2-nistp256@openssh.com` identity's prekey statement under a certificate of an `ecdsa-sha2-nistp256` working key, with each r and s in the signature, the identity's on the certificate and the working key's, in 33 bytes. Every verifier MUST refuse a longer signature before reading the signature. In a message, the bound limits the signature block, from the block's BEGIN line through the LF after the block's END line (Section 9.2). A key type added later whose signatures are longer raises the bound with that type (Section 14).
-- **Ed25519's S.** In an SSHSIG and on a certificate, an Ed25519 signature's S is below the group order L (RFC 8032 §5.1.7), a security key's included.
-- **The Ed25519 equation.** The equation is RFC 8032 §5.1.7's without the cofactor, `[S]B = R + [k]A'`, compared as encodings. So a verifier accepts a neutral R, and refuses R with a point of small order added.
+- **A signature is exactly 4,627 bytes,** the ML-DSA-87 signature size (FIPS 204 Table 2). A verifier MUST refuse a signature of any other length before it verifies the signature (FIPS 204 Section 3.6.2). A signature is carried raw in a message's plaintext (Section 9.2), and in base64 (Section 2.2) in a JSON member or a header.
+- **The context string is empty,** as RFC 9881 Section 3 leaves it. What a signature is for is in the signed bytes: each statement begins with a tag line that names the statement and its version, then the address of its mailbox, and an envelope is a line of JSON (Section 9.1), which no tag line is. So a signature over one kind of text never verifies as a signature over another kind, or over another mailbox's text.
+- **A signer MUST NOT sign with HashML-DSA** (FIPS 204 Section 5.4), which RFC 9881 Section 8.3 rules out too. A verifier verifies only ML-DSA.
+- **A mailbox MUST sign with the hedged variant** (FIPS 204 Section 3.4). A verifier cannot tell the hedged variant from the deterministic one, and verifies both the same way. So signing the same bytes twice gives two different signatures, and both verify.
+- **A signature names no key.** The signed bytes, or the object that carries them, name the signer, and a verifier verifies under that signer's key alone (Section 5.2).
 
 ### 3.3. JSON
 
@@ -293,7 +255,7 @@ A server and a client read every JSON text that the protocol carries by the rule
 
 Every check of a time is exact at the clock of the party that makes the check. The check itself adds no time for clocks that differ. Instead, the maker of a time-limited object leaves the **skew allowance**, one hour, for clocks that differ. Each object's section states how the object's maker leaves the allowance:
 
-- a certificate's start, at a verifier (Section 5.2);
+- a certificate's start, at a verifier (Section 7);
 - a prekey statement's ceiling, at a server (Section 6);
 - a reader's limit on `sent_at` (Section 12.3, check 6);
 - when a client renews a prekey (Section 12.4);
@@ -305,36 +267,25 @@ A pass leaves 5 minutes for clocks that differ, in place of the skew allowance (
 
 ### 4.1. The identity document
 
-The identity document `D` is two lines of ASCII: the tag, then one SSH public key written as `<key type> <base64 of the wire key>`, with no comment. For example:
+The identity document `D` is the tag line `dromas-v1`, then the identity's public key as a SubjectPublicKeyInfo [RFC 5280] in DER, and nothing after it. `D` is binary. For example, with OpenSSL:
 
+    { printf 'dromas-v1\n'; openssl pkey -in identity.pem -pubout -outform DER; } > identity.doc
+
+An identity key is an ML-DSA-87 key. Its SubjectPublicKeyInfo is as RFC 9881 Section 4 gives it: the algorithm `id-ml-dsa-87` with its parameters absent, and the 2,592-byte public key (FIPS 204 Table 2) as the subject public key. In DER, that is a fixed 22-byte prefix and then the key, and `D` is exactly 2,624 bytes:
+
+```abnf
+identity-document = %s"dromas-v1" LF spki
+spki              = mldsa87-spki / other-spki
+mldsa87-spki      = %x30.82.0A.32.30.0B.06.09.60.86.48.01.65.03.04.03.13
+                    %x03.82.0A.21.00 2592OCTET
+other-spki        = <a SubjectPublicKeyInfo of another algorithm, in DER, see [RFC 5280], Section 4.1.2.7>
 ```
-dromas-v1
-ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI<43 characters>
-```
 
-A key of a type this section defines MUST be in that type's one encoding, and MUST meet that type's key checks. A reader that does not verify a key type that a later version defines refuses that type as `unsupported_key_type`, not as malformed. The key's one encoding is the wire key that OpenSSH writes back after reading the key. Parsed as the type that line 2 names and written again, the key gives the same bytes. So one key has one document, and one address.
-
-| Key type | Document | What fixes its one encoding | Key checks | Working key |
-|---|---|---|---|---|
-| `ssh-ed25519` | 91 bytes | the key's length, 32 (RFC 8709 §4) | a canonical point, not of small order | `ssh-ed25519`, `ecdsa-sha2-nistp256` |
-| `ecdsa-sha2-nistp256` | 171 bytes | the curve's name, `nistp256`, and an uncompressed point: on the curve, not the point at infinity, each coordinate below the field's size | none | `ssh-ed25519`, `ecdsa-sha2-nistp256` |
-| `sk-ecdsa-sha2-nistp256@openssh.com` | 218 bytes | the `ecdsa-sha2-nistp256` row's, then the application, exactly `ssh:` | none | `ssh-ed25519`, `ecdsa-sha2-nistp256` |
-| `sk-ssh-ed25519@openssh.com` | 138 bytes | the `ssh-ed25519` row's, then the application, exactly `ssh:` | a canonical point, not of small order | `ssh-ed25519`, `ecdsa-sha2-nistp256` |
-
-- **Every client MUST verify every key type this section defines.**
-- **The two security-key types are OpenSSH's (`PROTOCOL.u2f`).** The wire key is `str(type) ‖ str("nistp256") ‖ str(Q) ‖ str(application)` or `str(type) ‖ str(A) ‖ str(application)`, with Q the uncompressed point and A the 32-byte key. A reader MUST refuse any application other than exactly the 4 bytes `ssh:`, a NUL after them included, as a key that fails its key checks. The key carries no attestation, so nothing in the key shows that an authenticator holds it (Section 15.4).
-- **A key type defined after this version is OPTIONAL (Section 14).** Each client decides whether to verify such a type, and each server decides whether to register such a type (Section 11.7). Only a mailbox whose client verifies an optional type can write to a mailbox of that type, or hear from one (Section 7). This version defines no optional type.
-- **Working key.** The table's Working key column gives the types of the working keys that an identity of the row's type certifies (Section 5). A key type defined later states its own working key types.
-- **The form is the same for every key type, defined here or not.** An identity document has the form `identity-document`. In that form, `key-type` is a key type's name as RFC 4251 §6 writes one. The base64 is of an SSH wire key that begins with that same name.
-
-  ```abnf
-  identity-document = %s"dromas-v1" LF key-type SP base64-nonempty LF
-  key-type          = key-name [ "@" domain ]   ; at most 64 characters
-  key-name          = 1*( %x21-2B / %x2D-3F / %x41-7E )   ; printable ASCII, no "," or "@"
-  domain            = domain-label 1*( "." domain-label )
-  domain-label      = ( ALPHA / DIGIT ) [ *61( ALPHA / DIGIT / "-" ) ( ALPHA / DIGIT ) ]
-  ```
-- **A reader MUST refuse as `unsupported_key_type`, never as malformed, a well-formed document of a type that the reader does not verify (Section 15.4).**
+- **A key of this type has no key checks.** Every 2,592-byte string is an ML-DSA-87 public key (FIPS 204 Algorithm 23). So one key has one document, and one address.
+- **A document of this type is exactly `mldsa87-spki` after its tag line.** A reader refuses, as malformed, a document whose bytes after line 1 name `id-ml-dsa-87` in any other way: with parameters, with another length, in an encoding that is not DER, or with any byte after the key.
+- **A reader MUST refuse as `unsupported_key_type`, never as malformed, a document of the form `other-spki`:** line 1 the tag, then one SubjectPublicKeyInfo in DER whose algorithm is not `id-ml-dsa-87`, and nothing after it (Section 15.4). That is a key type that this version does not define.
+- **Every client MUST verify ML-DSA-87.** A key type defined after this version is OPTIONAL (Section 14). Each client decides whether to verify such a type, and each server decides whether to register such a type (Section 11.7).
+- **A working key is an ML-DSA-87 key too** (Section 7). A key type defined later states its own working key types.
 
 ### 4.2. The address
 
