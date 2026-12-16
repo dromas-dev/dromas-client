@@ -71,7 +71,7 @@ Each page follows the published standard for its kind. A rule of this file says 
 ### How a design is chosen
 
 - **Priorities, in this order:** correct encryption; then a server that is feasible and fast, not as cheap as possible; then simple things simple for the user.
-- 🛑 **Follow industry practice, read at its source** (an RFC, a major system's documentation, then its code), never this project's own earlier choice. Where a standard has a reference implementation, its behaviour is the practice: OpenSSH for SSHSIG and certificates, age for age. For the concerns of a free public API (limits, renewal, revocation, abuse), Let's Encrypt is the precedent (`PRECEDENTS.md` § Limits, § Revocation). Challenge a statement of the design that differs, whoever made it. A deviation is justified in `PRECEDENTS.md` beside the systems it differs from; one with no reason there is a defect.
+- 🛑 **Follow industry practice, read at its source** (an RFC, a major system's documentation, then its code), never this project's own earlier choice. Where a standard has a reference implementation, its behaviour is the practice: age for age. For the concerns of a free public API (limits, renewal, revocation, abuse), Let's Encrypt is the precedent (`PRECEDENTS.md` § Limits, § Revocation). Challenge a statement of the design that differs, whoever made it. A deviation is justified in `PRECEDENTS.md` beside the systems it differs from; one with no reason there is a defect.
 - 🛑 **Where the words overpromise, fix the words, never the code.** The spec, the docs and this file are the project's own. When the code does not do what they say, first ask whether the words are right by industry practice. A promise stronger than the norm is a defect in the words: change them to the simple correct behaviour, and delete any code that served the overpromise.
   - A finding is a defect only where the code fails a user, the cryptography, or a norm read at its source.
   - Judge a fix by what peers doing the same job do. A fix that adds code, state, a guard or hedging words is suspect.
@@ -100,7 +100,7 @@ Each page follows the published standard for its kind. A rule of this file says 
   - To test the script against another OpenSSH, build that release (`./configure [--without-openssl] && make ssh ssh-keygen`) and put it first in `PATH`; `go test -count=1 ./sh -v` names the build and each known variance it met (`PROTOCOL.md` Appendix A).
 - **Vectors:** `testdata/vectors/generate.sh` uses stock tools only (OpenSSL 3.5 or later, age 1.3 or later), and signs with ML-DSA-87's deterministic variant. A re-run must change only what you meant to change: diff the tree. 🛑 **Its keys are published test keys** (NIST ACVP's ML-DSA key generation seeds, `mldsa/input/`, each named by its `tcId` in the vectors' README; C2SP's age testkit's for B's prekey): never add any other private key to this repo.
 - **A command killed at each step at which it writes the mailbox leaves the mailbox whole** (`client/crash_test.go`). A new write that something follows gets a `step` call and its place in `steps` (`TestStepsAreTheCode`).
-- **Code that reads bytes before a signature verifies has a fuzz target, seeded from the vectors** (the `Fuzz*` functions in `protocol/` and `sshsig/`). A new parser of unsigned bytes gets one. Run each target alone in its own package: `go test -run '^$' -fuzz '^FuzzX$' -fuzztime 2m -parallel 1 ./protocol` (in the wrong package a target fuzzes nothing and still passes). Keep a crash's input as a seed.
+- **Code that reads bytes before a signature verifies has a fuzz target, seeded from the vectors** (the `Fuzz*` functions in `protocol/`). A new parser of unsigned bytes gets one. Run each target alone in its own package: `go test -run '^$' -fuzz '^FuzzX$' -fuzztime 2m -parallel 1 ./protocol` (in the wrong package a target fuzzes nothing and still passes). Keep a crash's input as a seed.
 - 🛑 **A claim about every member of a set is tested against the set built from the code, never against a list typed by hand,** which holds only the members its writer thought of (`TestEveryLockingCommandIsTriedFinished`, `TestStepsAreTheCode`, `TestEveryEntryThatWaitsIsTriedWithItsContext`).
 - 🛑 **A test asserts only what the code promises.** Never assert an order, a time or a count the code does not give; one green run of a timing-dependent check proves nothing. Where two outcomes are both right, accept either.
 - 🛑 **Test a check against a clock with a mailbox on a clock of its own** (`client/clock_test.go`), and run a test that races a bound in time inside a `testing/synctest` bubble, against `fakeserver.NewInMemory` (`client.Bounded` gives the default bounds): on real time, a busy runner's stall reads as the code's.
@@ -179,7 +179,6 @@ The rules are in `PROTOCOL.md` and in the doc comments of the code named. Each l
 - 🛑 **A JSON number member is `int64` or `uint64`, never `int`, `uint`, a float or a named type** (`TestWireIntegersHaveAFixedWidth`; a serial's bound: `protocol.MaxSerial`).
 - **The identity key type is `PROTOCOL.md` §4.1's, ML-DSA-87** (`protocol/identity.go`). A type added later goes in both clients together, with a vector for each document a client must refuse. A type a client lacks is `unsupported_key_type`, never `invalid_identity` (§12.3 check 4; a prekey's: §6). 🛑 The script reads a prekey's type before it runs `age -r`, which encrypts to more types than the protocol defines.
 - 🛑 **Nothing may rest on a signature having one set of bytes:** every signature is hedged, so one statement signed twice has two. A certificate is its statement (`Certificate.Same`; §7).
-- 🛑 **An identity key's checks are in `protocol.ParseIdentity`, not in `sshsig`.**
 
 ### Signers and the working key
 
@@ -190,7 +189,6 @@ The rules are in `PROTOCOL.md` and in the doc comments of the code named. Each l
 - 🛑 **A number an attempt took is kept until its statement is published or spent** (`highestBegun`, `begin`).
 - **A renewal the server accepted is recorded before anything else** (`publish`, `recordTaken`).
 - 🛑 **A renewal the mailbox makes on its own never renews above a statement it did not make** once it has published one of its own (`renew`, `readOwn`): only the owner judges whose it is.
-- 🛑 **`ssh-keygen -Y verify` accepts certificates the spec refuses,** so the script reads a certificate's fields from its bytes (`TestVectorsCertificate`).
 - **A mailbox proves itself with a pass it signs; there is no token** (`protocol/pass.go`; §8). 🛑 **Nothing a server sends is decrypted with a key that reads messages** (§12.1).
 - 🛑 **A test reads a mailbox's number and never assumes one** (`numberOf`).
 
@@ -240,4 +238,3 @@ The client holds messages; the server's ACL refuses them (`protocol/acl.go`, `cl
 - **The name** is Dromas in the prose of the README and `docs/`, and `dromas` in every command, label, path and format.
 - **The words:** a *message* is sent, with its *envelope* and *body*; it lands in a *mailbox*, whose folders are `inbox/`, `outbox/`, `held/`, `refused/` and `sent/`. Never "mail" or "box" in prose, help, a line, a code or a name (`TestTheClientSaysMessageAndMailbox`, `TestTheWireSaysMessageAndMailbox`).
 - **Module path:** `github.com/dromas-dev/dromas-client`. Installing never depends on the dromas.dev server.
-- **`sshsig/` implements exactly the API accepted for `x/crypto/ssh`** (golang/go#68197). When `x/crypto` ships it, check that its `Verify` behaves the same, then switch the import and delete ours.
