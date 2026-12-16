@@ -3,11 +3,11 @@ package protocol
 import (
 	"bytes"
 	"encoding/base64"
-	"encoding/binary"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -17,13 +17,13 @@ import (
 // TestVectorsByToolsNotOurs checks the crypto and container vectors with
 // tools this project did not write, so that each is the standard's format and
 // not this code's reading of it (testdata/vectors/README.md, PROTOCOL.md §16):
-// age decrypts each message with its prekey's published test identity to
-// exactly its plaintext, and with another key not at all; head and sed split that plaintext into the line and
-// its signature; ssh-keygen reads each certificate and verifies each signature
-// under it, at the vectors' time, and each certificate file is the one its
-// signatures carry; and openssl gives each address, "d_" and the SHA-384
-// of its identity document in base64url. Nothing
-// from this package reads a vector here: the namespaces are the spec's.
+// age decrypts the message with its prekey's published test identity to
+// exactly its plaintext, and with another key not at all; head and tail split
+// that plaintext into the line and its signature; openssl verifies each
+// signature of a statement, a pass, a revocation and a message under its
+// signer's key, read from the identity document or from line 6 of the
+// certificate, and gives each address, "d_" and the SHA-384 of its identity
+// document in base64url. Nothing from this package reads a vector here.
 func TestVectorsByToolsNotOurs(t *testing.T) {
 	dir, err := filepath.Abs(vectors)
 	if err != nil {
@@ -39,7 +39,7 @@ func TestVectorsByToolsNotOurs(t *testing.T) {
 		t.Helper()
 		cmd := exec.Command(name, args...)
 		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "SSH_AUTH_SOCK=", "LC_ALL=C")
+		cmd.Env = append(os.Environ(), "LC_ALL=C")
 		cmd.Stdin = bytes.NewReader(stdin)
 		var out, errb bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &errb
@@ -60,19 +60,8 @@ func TestVectorsByToolsNotOurs(t *testing.T) {
 		t.Helper()
 		return strings.TrimSpace(string(file(t, mailbox+"/address")))
 	}
-	// The key line of an identity document, as an authorized_keys line.
-	key := func(t *testing.T, mailbox string) string {
-		t.Helper()
-		lines := strings.Split(string(file(t, mailbox+"/identity.doc")), "\n")
-		if len(lines) < 2 {
-			t.Fatalf("%s/identity.doc has no key line", mailbox)
-		}
-		return lines[1]
-	}
-	// The vectors' time, as ssh-keygen's verify-time takes one.
-	at := strings.NewReplacer("-", "", "T", "", ":", "").Replace(strings.TrimSpace(string(file(t, "now"))))
 
-	t.Run("openssl", func(t *testing.T) {
+	t.Run("addresses", func(t *testing.T) {
 		tool(t, "openssl")
 		for _, doc := range globIn(t, dir, "*/identity.doc") {
 			mailbox := filepath.Dir(doc)
@@ -84,9 +73,6 @@ func TestVectorsByToolsNotOurs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// RFC 4648 §5 is §4's alphabet with these two characters swapped, as
-			// RFC 7515 Appendix C makes it, with tr, from base64; 48 bytes take
-			// no padding.
 			if got := "d_" + strings.NewReplacer("+", "-", "/", "_").Replace(strings.TrimSpace(string(b64))); got != address(t, mailbox) {
 				t.Errorf("%s: d_ and openssl's SHA-384 of identity.doc, in base64url, is %s, the address is %s", mailbox, got, address(t, mailbox))
 			}
@@ -101,191 +87,104 @@ func TestVectorsByToolsNotOurs(t *testing.T) {
 		t.Setenv("PATH", path)
 		v, _ := run(t, nil, "age", "--version")
 		t.Logf("age %s", strings.TrimSpace(string(v)))
-		// B and C have one prekey, the testkit's one hybrid identity: the
-		// other key is made here.
 		other := filepath.Join(t.TempDir(), "other.key")
 		if _, err := run(t, nil, "age-keygen", "-pq", "-o", other); err != nil {
 			t.Fatal(err)
 		}
-		for _, m := range []struct{ msg, key string }{{"a-to-b", "b-1.pq"}, {"a-to-c", "b-1.pq"}, {"b-to-c", "b-1.pq"}} {
-			if _, err := run(t, nil, "age", "-d", "-i", other, "message/"+m.msg+".age"); err == nil {
-				t.Errorf("%s: age decrypts it with another key", m.msg)
-			}
-			out, err := run(t, nil, "age", "-d", "-i", "input/"+m.key+".key", "message/"+m.msg+".age")
-			if err != nil {
-				t.Errorf("%s: age -d: %v", m.msg, err)
-				continue
-			}
-			if !bytes.Equal(out, file(t, "message/"+m.msg+".plain")) {
-				t.Errorf("%s: age decrypts it to other bytes than its .plain", m.msg)
-			}
+		if _, err := run(t, nil, "age", "-d", "-i", other, "message/a-to-b.age"); err == nil {
+			t.Error("age decrypts message/a-to-b.age with another key")
+		}
+		out, err := run(t, nil, "age", "-d", "-i", "input/b-1.pq.key", "message/a-to-b.age")
+		if err != nil {
+			t.Fatalf("age -d: %v", err)
+		}
+		if !bytes.Equal(out, file(t, "message/a-to-b.plain")) {
+			t.Error("age decrypts message/a-to-b.age to other bytes than its .plain")
 		}
 	})
 
 	t.Run("split", func(t *testing.T) {
 		tool(t, "head")
-		tool(t, "sed")
-		for _, m := range []string{"a-to-b", "a-to-c", "b-to-c"} {
-			line, err := run(t, nil, "head", "-n", "1", "message/"+m+".plain")
-			if err != nil {
-				t.Fatal(err)
-			}
-			sig, err := run(t, nil, "sed", "-n", "2,/^-----END SSH SIGNATURE-----$/p", "message/"+m+".plain")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !bytes.Equal(line, file(t, "message/"+m+".line")) || !bytes.Equal(sig, file(t, "message/"+m+".sig")) {
-				t.Errorf("%s: head and sed do not split its plaintext into its .line and .sig", m)
-			}
+		tool(t, "tail")
+		line, err := run(t, nil, "head", "-n", "1", "message/a-to-b.plain")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sig, err := run(t, nil, "head", "-c", "4627", "message/a-to-b.sig")
+		if err != nil {
+			t.Fatal(err)
+		}
+		after, err := run(t, nil, "tail", "-c", "+"+strconv.Itoa(len(line)+1), "message/a-to-b.plain")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(line, file(t, "message/a-to-b.line")) || !bytes.HasPrefix(after, sig) || len(sig) != 4627 {
+			t.Error("head and tail do not split message/a-to-b.plain into its .line and the 4,627 bytes of its .sig")
 		}
 	})
 
-	t.Run("ssh-keygen", func(t *testing.T) {
-		tool(t, "ssh-keygen")
+	t.Run("openssl", func(t *testing.T) {
+		mldsaOpenSSL(t)
 		work := t.TempDir()
-		signers := func(name, mailbox string, ca bool) string {
-			line := address(t, mailbox) + " "
-			if ca {
-				line += "cert-authority "
-			}
+		write := func(t *testing.T, name string, b []byte) string {
+			t.Helper()
 			p := filepath.Join(work, name)
-			if err := os.WriteFile(p, []byte(line+key(t, mailbox)+"\n"), 0o600); err != nil {
+			if err := os.WriteFile(p, b, 0o600); err != nil {
 				t.Fatal(err)
 			}
 			return p
 		}
-		verify := func(t *testing.T, signersFile, mailbox, ns, msg, sig string) {
+		// A key as openssl reads it: an identity's SubjectPublicKeyInfo, cut from
+		// its document by the fixed tag line, or a working key's, line 6 of its
+		// certificate.
+		identity := func(t *testing.T, mailbox string) string {
 			t.Helper()
-			if _, err := run(t, file(t, msg), "ssh-keygen", "-Y", "verify", "-f", signersFile, "-I", address(t, mailbox), "-n", ns, "-s", sig, "-O", "verify-time="+at); err != nil {
-				t.Errorf("%s over %s: %v", sig, msg, err)
+			der, ok := bytes.CutPrefix(file(t, mailbox+"/identity.doc"), []byte("dromas-v1\n"))
+			if !ok {
+				t.Fatalf("%s/identity.doc does not begin with its tag line", mailbox)
 			}
+			return write(t, mailbox+".spki", der)
 		}
-		// A signature carries its certificate and ssh-keygen verifies under that
-		// one, while -L reads the .pub alone: so each .pub is held to the
-		// certificate its signatures carry, byte for byte, read with the standard
-		// library alone (#444 item 3). carried is the key a signature carries.
-		carried := func(t *testing.T, sig string) []byte {
+		working := func(t *testing.T, cert string) string {
 			t.Helper()
-			_, body, begun := strings.Cut(string(file(t, sig)), "-----BEGIN SSH SIGNATURE-----")
-			body, _, ended := strings.Cut(body, "-----END SSH SIGNATURE-----")
-			blob, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(body), ""))
-			if !begun || !ended || err != nil || len(blob) < 14 || string(blob[:6]) != "SSHSIG" {
-				t.Fatalf("%s is not an armored SSHSIG", sig)
+			lines := strings.Split(string(file(t, cert)), "\n")
+			der, err := base64.StdEncoding.DecodeString(lines[len(lines)-2])
+			if err != nil {
+				t.Fatalf("%s: line 6 is not base64: %v", cert, err)
 			}
-			n := uint64(binary.BigEndian.Uint32(blob[10:14]))
-			if uint64(len(blob)-14) < n {
-				t.Fatalf("%s: its key is cut short", sig)
-			}
-			return blob[14 : 14+n]
+			return write(t, strings.ReplaceAll(cert, "/", "-")+".spki", der)
 		}
-		// keyType is the type a key in SSH's wire form names first.
-		keyType := func(k []byte) string {
-			if len(k) < 4 || uint64(len(k)-4) < uint64(binary.BigEndian.Uint32(k)) {
-				return ""
-			}
-			return string(k[4 : 4+binary.BigEndian.Uint32(k)])
-		}
-		carries := func(t *testing.T, pub, sig string) {
+		verify := func(t *testing.T, key, msg, sig string, want bool) {
 			t.Helper()
-			f := strings.Fields(string(file(t, pub)))
-			if len(f) < 2 {
-				t.Fatalf("%s is not a key line", pub)
-			}
-			cert, err := base64.StdEncoding.DecodeString(f[1])
-			if err != nil || !bytes.Equal(carried(t, sig), cert) {
-				t.Errorf("%s does not carry the certificate in %s", sig, pub)
+			_, err := run(t, nil, "openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER", "-inkey", key, "-in", msg, "-sigfile", sig)
+			if (err == nil) != want {
+				t.Errorf("%s over %s: verified %v, want %v (%v)", sig, msg, err == nil, want, err)
 			}
 		}
-		// A signs under its certificate: every signature in its directory, and
-		// every one of its messages, that carries a certificate carries
-		// a/work-cert.pub, and the rest carry the bare identity, verified below.
-		// B and C sign by the identity: no signature in their directories, nor
-		// B's message, carries one.
-		for sigs, want := range map[string]bool{"a/*.sig": true, "message/a-to-*.sig": true, "b/*.sig": false, "c/*.sig": false, "d/*.sig": false, "e/*.sig": false, "message/b-to-*.sig": false} {
-			certified := 0
-			for _, s := range globIn(t, dir, sigs) {
-				if strings.HasSuffix(keyType(carried(t, s)), "-cert-v01@openssh.com") {
-					carries(t, "a/work-cert.pub", s)
-					certified++
-				}
-			}
-			if (certified > 0) != want {
-				t.Errorf("%s: %d signatures carry a certificate", sigs, certified)
-			}
-		}
-		for _, c := range []string{"a/work-cert.pub", "b/work-cert.pub", "c/work-cert.pub"} {
-			if _, err := run(t, nil, "ssh-keygen", "-L", "-f", c); err != nil {
-				t.Errorf("ssh-keygen -L %s: %v", c, err)
-			}
-		}
-		for _, c := range globIn(t, dir, "cert/*.pub") {
-			carries(t, c, strings.TrimSuffix(c, ".pub")+".sig")
-		}
-		ns := func(tag, mailbox string) string { return tag + ":" + address(t, mailbox) }
-		underA := signers("a-ca", "a", true)
-		verify(t, underA, "a", ns("dromas-prekey-v1", "a"), "a/prekey-1.txt", "a/prekey-1.txt.sig")
-		verify(t, underA, "a", ns("dromas-prekey-v1", "a"), "a/prekey-2.txt", "a/prekey-2.txt.sig")
-		verify(t, underA, "a", ns("dromas-pass-v1", "a"), "a/pass.txt", "a/pass.sig")
-		verify(t, underA, "a", ns("dromas-msg-v1", "b"), "message/a-to-b.line", "message/a-to-b.sig")
-		verify(t, underA, "a", ns("dromas-msg-v1", "c"), "message/a-to-c.line", "message/a-to-c.sig")
-		for _, c := range globIn(t, dir, "cert/ok-*.pub") {
-			if _, err := run(t, nil, "ssh-keygen", "-L", "-f", c); err != nil {
-				t.Errorf("ssh-keygen -L %s: %v", c, err)
-			}
-			verify(t, underA, "a", ns("dromas-prekey-v1", "a"), strings.TrimSuffix(c, ".pub")+".txt", strings.TrimSuffix(c, ".pub")+".sig")
-		}
-		// What an identity signs itself is verified under its bare key: B's and
-		// C's statements, passes and B's message, and every revocation.
-		for _, mailbox := range []string{"b", "c"} {
-			bare := signers(mailbox+"-bare", mailbox, false)
-			verify(t, bare, mailbox, ns("dromas-prekey-v1", mailbox), mailbox+"/prekey-1.txt", mailbox+"/prekey-1.txt.sig")
-			verify(t, bare, mailbox, ns("dromas-pass-v1", mailbox), mailbox+"/pass.txt", mailbox+"/pass.sig")
-		}
-		verify(t, signers("b-bare", "b", false), "b", ns("dromas-msg-v1", "c"), "message/b-to-c.line", "message/b-to-c.sig")
-		for _, mailbox := range []string{"a", "c"} {
-			bare := signers(mailbox+"-bare", mailbox, false)
-			verify(t, bare, mailbox, ns("dromas-revoke-v1", mailbox), mailbox+"/revoke.txt", mailbox+"/revoke.sig")
-		}
-		bareA := signers("a-bare", "a", false)
-		verify(t, bareA, "a", ns("dromas-revoke-certs-v1", "a"), "a/revoked-certs.txt", "a/revoked-certs.sig")
-		for _, s := range globIn(t, dir, "revoked/ok-*.sig") {
-			verify(t, bareA, "a", ns("dromas-revoke-certs-v1", "a"), strings.TrimSuffix(s, ".sig")+".txt", s)
-		}
-
-		// D and E, whose identities are security keys: everything each
-		// identity signs itself, and its statement under its certificate.
-		// ssh-keygen also takes a signature whose flags claim no user
-		// present, and D's webauthn signature: each is a good signature,
-		// which the one form and the user-presence rule refuse. An OpenSSH
-		// built without security keys, or without OpenSSL for D's, reads
-		// neither (PROTOCOL.md Appendix A): the subtest skips, which the
-		// gate's skip check reports.
-		for _, mailbox := range []string{"d", "e"} {
-			t.Run(mailbox, func(t *testing.T) {
-				if _, err := run(t, []byte(key(t, mailbox)), "ssh-keygen", "-l", "-f", "-"); err != nil {
-					t.Skipf("this ssh-keygen reads no %s/identity.doc, so it checks none of its signatures: %v", mailbox, err)
-				}
-				if _, err := run(t, nil, "ssh-keygen", "-L", "-f", mailbox+"/work-cert.pub"); err != nil {
-					t.Errorf("ssh-keygen -L %s/work-cert.pub: %v", mailbox, err)
-				}
-				bare := signers(mailbox+"-bare", mailbox, false)
-				for _, f := range []struct{ tag, stem string }{{"dromas-prekey-v1", "prekey-1.txt"}, {"dromas-pass-v1", "pass.txt"}, {"dromas-revoke-v1", "revoke.txt"}, {"dromas-revoke-certs-v1", "revoked-certs.txt"}} {
-					sig := mailbox + "/" + strings.TrimSuffix(f.stem, ".txt") + ".sig"
-					if f.tag == "dromas-prekey-v1" {
-						sig = mailbox + "/" + f.stem + ".sig"
-					}
-					verify(t, bare, mailbox, ns(f.tag, mailbox), mailbox+"/"+f.stem, sig)
-				}
-				for _, s := range globIn(t, dir, "sig/"+mailbox+"-*.sig") {
-					// An R that RFC 8032's signer never makes is judged the other
-					// way from 10.6p1 (PROTOCOL.md Appendix A), as A's is.
-					if strings.Contains(s, "-ok-") && !strings.Contains(s, "-ok-r-") || strings.HasSuffix(s, "-bad-no-user-presence.sig") || strings.HasSuffix(s, "-bad-flags-fe.sig") || strings.HasSuffix(s, "-bad-webauthn.sig") {
-						verify(t, bare, mailbox, ns("dromas-prekey-v1", mailbox), mailbox+"/prekey-1.txt", s)
-					}
-				}
-				stem := "prekey/" + mailbox + "-signed-under-its-certificate.txt"
-				verify(t, signers(mailbox+"-ca", mailbox, true), mailbox, ns("dromas-prekey-v1", mailbox), stem, stem+".sig")
-			})
+		a, b := identity(t, "a"), identity(t, "b")
+		aw, bw := working(t, "a/work.cert"), working(t, "b/work.cert")
+		for _, c := range []struct {
+			key, msg, sig string
+			want          bool
+		}{
+			{a, "a/work.cert", "a/work.cert.sig", true},
+			{b, "b/work.cert", "b/work.cert.sig", true},
+			{aw, "a/prekey-1.txt", "a/prekey-1.txt.sig", true},
+			{aw, "a/prekey-2.txt", "a/prekey-2.txt.sig", true},
+			{b, "b/prekey-1.txt", "b/prekey-1.txt.sig", true},
+			{aw, "a/pass.txt", "a/pass.sig", true},
+			{b, "b/pass.txt", "b/pass.sig", true},
+			{a, "a/revoke.txt", "a/revoke.sig", true},
+			{a, "a/revoked-certs.txt", "a/revoked-certs.sig", true},
+			{aw, "message/a-to-b.line", "message/a-to-b.sig", true},
+			{a, "prekey/signed-by-the-identity.txt", "prekey/signed-by-the-identity.txt.sig", true},
+			{bw, "prekey/b-signed-under-its-certificate.txt", "prekey/b-signed-under-its-certificate.txt.sig", true},
+			{a, "revoked/ok-through-4.txt", "revoked/ok-through-4.sig", true},
+			{a, "a/revoke.txt", "revoke/bad-by-a-working-key.sig", false},
+			{a, "a/revoke.txt", "revoke/bad-flipped.sig", false},
+			{aw, "a/revoke.txt", "revoke/bad-by-a-working-key.sig", true}, // control: a good signature, by another key
+		} {
+			verify(t, c.key, filepath.Join(dir, c.msg), filepath.Join(dir, c.sig), c.want)
 		}
 	})
 }

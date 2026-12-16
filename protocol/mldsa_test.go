@@ -306,7 +306,7 @@ func TestMLDSAVectorSignaturesAreGos(t *testing.T) {
 // message differ, each verifies by Verify and by crypto/mldsa with the
 // empty context, and neither with another. Neither side takes a key of
 // another parameter set.
-func TestSignMLDSA(t *testing.T) {
+func TestSign(t *testing.T) {
 	t.Parallel()
 	key := mldsaKey(t, "a")
 	msg := []byte("dromas-v1 ML-DSA-87 test message\n")
@@ -358,7 +358,7 @@ func TestSignMLDSA(t *testing.T) {
 // Verify is the one verifier: no other file in the module but a test
 // calls crypto/mldsa's Verify, so each check it makes, the length first, is
 // made of every signature.
-func TestOnlyVerifyMLDSAVerifies(t *testing.T) {
+func TestOnlyVerifyVerifies(t *testing.T) {
 	t.Parallel()
 	root := ".."
 	files := 0
@@ -386,7 +386,7 @@ func TestOnlyVerifyMLDSAVerifies(t *testing.T) {
 			if !ok {
 				return true
 			}
-			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "mldsa" && sel.Sel.Name == "Verify" && rel != filepath.Join("protocol", "mldsa.go") {
+			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "mldsa" && sel.Sel.Name == "Verify" && rel != filepath.Join("protocol", "signature.go") {
 				t.Errorf("%s: calls mldsa.Verify: a signature is verified only by protocol.Verify", rel)
 			}
 			return true

@@ -147,10 +147,20 @@ func CheckCertificate(id *Identity, statement, signature []byte, now time.Time) 
 	if err != nil {
 		return nil, err
 	}
-	if c.Lifetime() > MaxCertificateLifetime {
-		return nil, fmt.Errorf("%w: it runs longer than 45 days and an hour", ErrCertificate)
+	if err := c.checkAt(now); err != nil {
+		return nil, err
 	}
-	return c, c.ValidAt(now)
+	return c, nil
+}
+
+// checkAt checks the rules of a certificate that are its dates: it runs no
+// longer than MaxCertificateLifetime, and is valid at now (ValidAt), checked
+// last (PROTOCOL.md §5.4 step 3).
+func (c *Certificate) checkAt(now time.Time) error {
+	if c.Lifetime() > MaxCertificateLifetime {
+		return fmt.Errorf("%w: it runs longer than 45 days and an hour", ErrCertificate)
+	}
+	return c.ValidAt(now)
 }
 
 // CheckCertificateRecord checks a certificate as CheckCertificate does, by

@@ -163,7 +163,7 @@ func TestForgeries(t *testing.T) {
 		}
 	}
 	t.Run("a message made in another mailbox's name", func(t *testing.T) {
-		e := newEnv(t)
+		e := newWorkEnv(t)
 		a, b, o := e.mailbox(), e.mailbox(), e.mailbox()
 		// The forger's own working key and certificate sign an envelope that
 		// carries A's identity document and says it is from A. The signature
