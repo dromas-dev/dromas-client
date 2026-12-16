@@ -2,16 +2,12 @@ package client
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"errors"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
 	"time"
-
-	"golang.org/x/crypto/ssh"
 
 	"github.com/dromas-dev/dromas-client/client/internal/sign"
 	"github.com/dromas-dev/dromas-client/internal/fakeserver"
@@ -33,11 +29,7 @@ func finishedMailbox(t *testing.T, working bool) (*Mailbox, map[string]func() er
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	k, err := ssh.NewSignerFromKey(priv)
+	k, err := newKey()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,16 +40,16 @@ func finishedMailbox(t *testing.T, working bool) (*Mailbox, map[string]func() er
 	p := &protocol.Prekey{Address: b.id.Address(), Serial: 1}
 	tried := map[string]func() error{
 		"Identity.Certify": func() error {
-			_, err := b.identity.Certify(b.id, k.PublicKey(), 1, time.Now(), 2*time.Hour)
+			_, err := b.identity.Certify(k.PublicKey(), 1, time.Now(), 2*time.Hour)
 			return err
 		},
 		"Identity.Revocation":          func() error { _, err := b.identity.Revocation(b.id.Address()); return err },
 		"Identity.RevokedCertificates": func() error { _, err := b.identity.RevokedCertificates(certs); return err },
 		"Identity.Statement":           func() error { _, err := b.identity.Statement(p); return err },
-		"Identity.Message":             func() error { _, err := b.identity.Message([]byte("x"), b.id.Address()); return err },
+		"Identity.Message":             func() error { _, err := b.identity.Message([]byte("x\n")); return err },
 		"Identity.Pass":                func() error { _, _, err := b.identity.Pass(b.id.Address(), "example.org", time.Now()); return err },
 		"Statement":                    func() error { _, err := by.Statement(p); return err },
-		"Message":                      func() error { _, err := by.Message([]byte("x"), b.id.Address()); return err },
+		"Message":                      func() error { _, err := by.Message([]byte("x\n")); return err },
 		"Pass":                         func() error { _, _, err := by.Pass(b.id.Address(), "example.org", time.Now()); return err },
 	}
 	rec, err := b.Revocation(t.Context())

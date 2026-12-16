@@ -171,11 +171,11 @@ func TestWhatIsNotARevocationRevokesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	byWorker, err := protocol.Sign(worker(t, b), protocol.RevocationStatement(b.Address()), protocol.RevokeNamespace(b.Address()))
+	byWorker, err := protocol.Sign(worker(t, b).Key, protocol.RevocationStatement(b.Address()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	asPrekey, err := protocol.Sign(worker(t, b), protocol.RevocationStatement(b.Address()), protocol.PrekeyNamespace(b.Address()))
+	asPrekey, err := protocol.Sign(worker(t, b).Key, protocol.RevocationStatement(b.Address()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +280,7 @@ func TestAMessageFromARevokedSenderIsRefused(t *testing.T) {
 	// signed, which its certificate still covers.
 	forge.Hides(e.t, e.srv)
 	line := e.line(a.Identity().Document(), a.Address(), b.Address(), "signed with a key that still verifies")
-	e.seal(b, line, forge.Sign(t, worker(t, a), line, b.Address()))
+	e.seal(b, forge.Sign(t, worker(t, a), line)...)
 	res = receive(t, b)
 	if len(res.Delivered) != 0 || len(res.Refused) != 1 || res.Refused[0].Code != client.RefusedSenderRevoked {
 		t.Fatalf("after the server hid the revocation: %+v", res)
@@ -715,7 +715,7 @@ func TestRevokeTakesOnlyARecordThatVerifies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	byWorker, err := protocol.Sign(worker(t, a), protocol.RevocationStatement(a.Address()), protocol.RevokeNamespace(a.Address()))
+	byWorker, err := protocol.Sign(worker(t, a).Key, protocol.RevocationStatement(a.Address()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -834,7 +834,7 @@ func TestARecordHandedOverKeepsEachPartThatVerifies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	byWorker, err := protocol.SignRevokedCertificates(worker(t, d), certs)
+	byWorker, err := protocol.SignRevokedCertificates(worker(t, d).Key, certs)
 	if err != nil {
 		t.Fatal(err)
 	}

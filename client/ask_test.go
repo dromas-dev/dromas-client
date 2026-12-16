@@ -92,6 +92,8 @@ func waiting(b *client.Mailbox, to protocol.Address) (entries, beside int) {
 func theft(t *testing.T, e *env, a *client.Mailbox) (statement, signature []byte) {
 	t.Helper()
 	statement, signature = e.srv.Prekey(a.Address())
+	cert, certSig := e.srv.CurrentCertificate(a.Address())
+	stolenCerts.Store(string(statement), [2][]byte{cert, certSig})
 	taken := numberOf(t, a)
 	if _, err := a.Rekey(context.Background()); err != nil {
 		t.Fatal(err)
@@ -102,6 +104,10 @@ func theft(t *testing.T, e *env, a *client.Mailbox) (statement, signature []byte
 	return statement, signature
 }
 
+// stolenCerts is the certificate beside each statement theft took, by the
+// statement, for an operator that serves it again.
+var stolenCerts sync.Map
+
 // helpsTheThief is an operator that serves A's senders the old statement in
 // A's mailbox, and takes whatever is then posted to A. With hide it also serves
 // A's mailbox without the revocation of its certificates.
@@ -111,6 +117,8 @@ func helpsTheThief(e *env, a *client.Mailbox, statement, signature []byte, hide 
 		case r.Method == http.MethodGet && r.URL.Path == mailboxPath(a):
 			e.serve(w, r, next, func(br *protocol.MailboxResponse) {
 				br.Prekey, br.PrekeySignature = statement, signature
+				c, _ := stolenCerts.Load(string(statement))
+				br.Certificate, br.CertificateSignature = c.([2][]byte)[0], c.([2][]byte)[1]
 				if hide {
 					br.RevokedCertificates, br.RevokedCertificatesSignature = nil, nil
 				}
@@ -760,7 +768,7 @@ func TestAskingAtAnyTimeAndARevocationHandedOver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	byWorker, err := protocol.SignRevokedCertificates(worker(t, d), certs)
+	byWorker, err := protocol.SignRevokedCertificates(worker(t, d).Key, certs)
 	if err != nil {
 		t.Fatal(err)
 	}

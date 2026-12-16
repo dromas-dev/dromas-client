@@ -2,71 +2,42 @@ package protocol
 
 import (
 	"bytes"
-	"crypto/ecdsa"
-	"crypto/ed25519"
-	"crypto/elliptic"
-	"crypto/rand"
+	"crypto/mldsa"
+	"crypto/x509"
+	"encoding/base64"
 	"errors"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/ssh"
+	"filippo.io/age"
 )
 
-// certMailbox is an identity, its signer, and a working key with its signer.
+// certMailbox is an identity, its private key, and a working key.
 type certMailbox struct {
 	id       *Identity
-	identity ssh.Signer
-	work     ssh.Signer
+	identity *mldsa.PrivateKey
+	work     *mldsa.PrivateKey
 }
 
-func newCertMailbox(t *testing.T) certMailbox {
+// newKey is a new ML-DSA-87 key.
+func newKey(t testing.TB) *mldsa.PrivateKey {
 	t.Helper()
-	signer := func() (ed25519.PublicKey, ssh.Signer) {
-		pub, priv, err := ed25519.GenerateKey(rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		s, err := ssh.NewSignerFromKey(priv)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return pub, s
-	}
-	pub, identity := signer()
-	id, err := NewIdentity(pub)
+	k, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, work := signer()
-	return certMailbox{id: id, identity: identity, work: work}
+	return k
 }
 
-// newWorkSigner is a new working key of the type ty, Ed25519 or P-256.
-func newWorkSigner(t *testing.T, ty string) ssh.Signer {
+func newCertMailbox(t testing.TB) certMailbox {
 	t.Helper()
-	var priv any
-	var err error
-	switch ty {
-	case IdentityEd25519:
-		_, priv, err = ed25519.GenerateKey(rand.Reader)
-	case IdentityP256:
-		priv, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	default:
-		t.Fatalf("no working key of type %s is made here", ty)
-	}
+	identity := newKey(t)
+	id, err := NewIdentity(identity.PublicKey())
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := ssh.NewSignerFromKey(priv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s
+	return certMailbox{id: id, identity: identity, work: newKey(t)}
 }
 
 // testLifetime is how long a test's certificates run: the reference server's
@@ -74,357 +45,172 @@ func newWorkSigner(t *testing.T, ty string) ssh.Signer {
 // MaxCertificateLifetime, the most any verifier takes.
 const testLifetime = 45*24*time.Hour + MaxSkew
 
-// rawCert is the certificate NewCertificate would make at now, unsigned, for
-// a test to change before it signs.
-func (b certMailbox) rawCert(now time.Time) *ssh.Certificate {
-	unix := uint64(now.Unix())
-	return &ssh.Certificate{
-		Key:             b.work.PublicKey(),
-		Serial:          7,
-		CertType:        ssh.UserCert,
-		KeyId:           CertificateKeyID,
-		ValidPrincipals: []string{b.id.Address().String()},
-		ValidAfter:      unix - 60,
-		ValidBefore:     unix - 60 + uint64(testLifetime/time.Second),
+// certify is b's certificate of its working key, of serial n, made at now.
+func (b certMailbox) certify(t testing.TB, n uint64, now time.Time) *Certificate {
+	t.Helper()
+	c, err := NewCertificate(b.id, b.identity, b.work.PublicKey(), n, now, testLifetime)
+	if err != nil {
+		t.Fatal(err)
 	}
+	return c
+}
+
+// spkiB64 is a key's SubjectPublicKeyInfo in base64, as a certificate's line
+// 6 holds it.
+func spkiB64(t testing.TB, pub any) string {
+	t.Helper()
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(der)
+}
+
+// rawStatement is a certificate statement's six lines, for a test to change
+// before it joins and signs them.
+func (b certMailbox) rawStatement(t testing.TB, now time.Time) []string {
+	t.Helper()
+	after := now.UTC().Truncate(time.Second).Add(-time.Minute)
+	return []string{CertificateTag, b.id.Address().String(), "7", after.Format(TimeLayout), after.Add(testLifetime).Format(TimeLayout), spkiB64(t, b.work.PublicKey())}
+}
+
+// joined is lines as a statement: each ending in LF.
+func joined(lines []string) []byte { return []byte(strings.Join(lines, "\n") + "\n") }
+
+// signed is the identity's signature over statement.
+func (b certMailbox) signed(t testing.TB, statement []byte) []byte {
+	t.Helper()
+	sig, err := Sign(b.identity, statement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sig
 }
 
 func TestCertificateRoundTrip(t *testing.T) {
+	t.Parallel()
 	b := newCertMailbox(t)
-	now := time.Date(2026, 10, 12, 19, 19, 1, 0, time.UTC)
-	cert, err := NewCertificate(b.id, b.identity, b.work.PublicKey(), 7, now, testLifetime)
-	if err != nil {
-		t.Fatal(err)
+	now := time.Date(2026, 10, 10, 12, 0, 0, 0, time.UTC)
+	c := b.certify(t, 7, now)
+	if c.Serial() != 7 || !c.NotBefore().Equal(now.Add(-MaxSkew)) || c.Lifetime() != testLifetime || !c.WorkingKey().Equal(b.work.PublicKey()) {
+		t.Fatalf("made %d %v %v", c.Serial(), c.NotBefore(), c.Lifetime())
 	}
-	// It begins MaxSkew before it is made, and runs for the lifetime asked.
-	if cert.Serial() != 7 || !cert.NotBefore().Equal(now.Add(-MaxSkew).Truncate(time.Second)) || cert.Lifetime() != testLifetime ||
-		!cert.NotAfter().Equal(now.Add(-MaxSkew).Truncate(time.Second).Add(testLifetime)) {
-		t.Errorf("serial %d, from %v to %v, %v", cert.Serial(), cert.NotBefore(), cert.NotAfter(), cert.Lifetime())
+	// The statement is the six lines of PROTOCOL.md §7, as §12.7's printf writes them.
+	want := joined([]string{CertificateTag, b.id.Address().String(), "7", now.Add(-MaxSkew).Format(TimeLayout), now.Add(-MaxSkew + testLifetime).Format(TimeLayout), spkiB64(t, b.work.PublicKey())})
+	if !bytes.Equal(c.Statement(), want) {
+		t.Errorf("the statement:\n%s\nwant\n%s", c.Statement(), want)
 	}
-	if got := cert.PublicKey().(*ssh.Certificate).ValidAfter; got != uint64(now.Add(-MaxSkew).Unix()) {
-		t.Errorf("begins at %d, not MaxSkew before it was made", got)
+	again, err := CheckCertificate(b.id, c.Statement(), c.Signature(), now)
+	if err != nil || !again.Same(c) {
+		t.Fatalf("read back: %v", err)
 	}
-	if !bytes.Equal(cert.WorkingKey().Marshal(), b.work.PublicKey().Marshal()) {
-		t.Error("the working key is not the one certified")
+	// Signed again, it is the same certificate: two signatures of one statement.
+	if d, err := CheckCertificate(b.id, c.Statement(), b.signed(t, c.Statement()), now); err != nil || !d.Same(c) || bytes.Equal(d.Signature(), c.Signature()) {
+		t.Errorf("signed again: %v", err)
 	}
-	signer, err := cert.Signer(b.work)
-	if err != nil {
-		t.Fatal(err)
-	}
-	msg, ns := []byte("hello dromas\n"), MessageNamespace(b.id.Address())
-	sig, err := Sign(signer, msg, ns)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := VerifySigned(b.id, msg, sig, ns, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Identity() || got.Rank() != 7 || !bytes.Equal(got.Certificate().Marshal(), cert.Marshal()) {
-		t.Error("the certificate taken from the signature is not the one that signed")
-	}
-
-	// The signature holds for that message, that namespace and that identity only.
-	other := newCertMailbox(t)
-	if _, err := VerifySigned(b.id, []byte("hello droma5\n"), sig, ns, now); err == nil {
-		t.Error("verified an altered message")
-	}
-	if _, err := VerifySigned(b.id, msg, sig, PrekeyNamespace(b.id.Address()), now); err == nil {
-		t.Error("verified in another namespace")
-	}
-	if _, err := VerifySigned(other.id, msg, sig, ns, now); !errors.Is(err, ErrCertificate) {
-		t.Errorf("another identity: %v", err)
-	}
-	// A signature by the working key alone is neither form: no certificate, and
-	// not the identity's key.
-	bare, err := Sign(b.work, msg, ns)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := VerifySigned(b.id, msg, bare, ns, now); !errors.Is(err, ErrCertificate) {
-		t.Errorf("a signature by the bare working key: %v", err)
-	}
-	for _, junk := range [][]byte{nil, []byte("SSHSIG"), Armor([]byte("SSHSIG\x00\x00\x00\x01\x00\x00\xff\xff")), Armor([]byte("SSHSIG\x00\x00\x00\x02\x00\x00\x00\x00"))} {
-		if _, err := VerifySigned(b.id, msg, junk, ns, now); err == nil {
-			t.Errorf("verified %q", junk)
-		}
-	}
-}
-
-// resign is a certificate's "after" in TestCertificateRules: its nonce made
-// n bytes, then signed again by identity over the bytes as they now are.
-func resign(identity ssh.Signer, n int) func(*ssh.Certificate) {
-	return func(c *ssh.Certificate) {
-		c.Nonce = bytes.Repeat([]byte{7}, n)
-		sig, err := identity.Sign(rand.Reader, signedBytes(c))
-		if err != nil {
-			panic(err)
-		}
-		c.Signature = sig
-	}
-}
-
-func TestCertificateRules(t *testing.T) {
-	b := newCertMailbox(t)
-	other := newCertMailbox(t)
-	now := time.Date(2026, 10, 12, 19, 19, 1, 0, time.UTC)
-	unix := uint64(now.Unix())
-	last := uint64(LastDate.Unix())
-	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p256Key, err := ssh.NewPublicKey(&p256.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p384Key, err := ssh.NewPublicKey(&p384.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	smallOrder, err := ssh.NewPublicKey(ed25519.PublicKey(append([]byte{1}, make([]byte, 31)...)))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	for _, tc := range []struct {
-		name   string
-		change func(*ssh.Certificate)
-		signer ssh.Signer // nil: the identity
-		after  func(*ssh.Certificate)
-		want   error // nil: it passes
-	}{
-		{name: "as ssh-keygen writes it"},
-		{name: "begins this second", change: func(c *ssh.Certificate) { c.ValidAfter = unix }},
-		{name: "ends next second", change: func(c *ssh.Certificate) { c.ValidBefore = unix + 1 }},
-		// Every verifier holds a certificate to MaxCertificateLifetime.
-		{name: "runs 45 days and an hour", change: func(c *ssh.Certificate) {
-			c.ValidAfter, c.ValidBefore = unix-3600, unix+45*86400
-		}},
-		{name: "runs a second longer", change: func(c *ssh.Certificate) {
-			c.ValidAfter, c.ValidBefore = unix-3600, unix+45*86400+1
-		}, want: ErrCertificate},
-		{name: "runs a century", change: func(c *ssh.Certificate) { c.ValidBefore = unix + 100*365*86400 }, want: ErrCertificate},
-		{name: "ends at the last date, and so runs longer", change: func(c *ssh.Certificate) { c.ValidBefore = last }, want: ErrCertificate},
-		{name: "valid from 1970, and so runs longer", change: func(c *ssh.Certificate) { c.ValidAfter = 0 }, want: ErrCertificate},
-
-		{name: "a host certificate", change: func(c *ssh.Certificate) { c.CertType = ssh.HostCert }, want: ErrCertificate},
-		{name: "another key id", change: func(c *ssh.Certificate) { c.KeyId = "work" }, want: ErrCertificate},
-		{name: "no key id", change: func(c *ssh.Certificate) { c.KeyId = "" }, want: ErrCertificate},
-		{name: "serial 0", change: func(c *ssh.Certificate) { c.Serial = 0 }, want: ErrCertificate},
-		// x/crypto signs no certificate without a principal (OpenSSH reads
-		// one as valid for every principal), so this one is signed by hand.
-		{name: "no principal", after: func(c *ssh.Certificate) {
-			c.ValidPrincipals = nil
-			sig, err := b.identity.Sign(rand.Reader, signedBytes(c))
-			if err != nil {
-				panic(err)
-			}
-			c.Signature = sig
-		}, want: ErrCertificate},
-		{name: "another mailbox's address", change: func(c *ssh.Certificate) { c.ValidPrincipals = []string{other.id.Address().String()} }, want: ErrCertificate},
-		{name: "two principals", change: func(c *ssh.Certificate) { c.ValidPrincipals = append(c.ValidPrincipals, other.id.Address().String()) }, want: ErrCertificate},
-		{name: "the address in capitals", change: func(c *ssh.Certificate) { c.ValidPrincipals = []string{strings.ToUpper(b.id.Address().String())} }, want: ErrCertificate},
-		// The one form its makers write: a nonce of 32 bytes, no extension,
-		// an empty reserved field. The control re-signs a certificate as the
-		// nonce's two cases do, and it passes.
-		{name: "an extension OpenSSH defines", change: func(c *ssh.Certificate) { c.Extensions = map[string]string{"permit-pty": ""} }, want: ErrCertificate},
-		{name: "an extension nobody defines, with a value", change: func(c *ssh.Certificate) {
-			c.Extensions = map[string]string{"nobody-defines@dromas.invalid": "a value"}
-		}, want: ErrCertificate},
-		{name: "reserved bytes", change: func(c *ssh.Certificate) { c.Reserved = []byte("not read") }, want: ErrCertificate},
-		{name: "re-signed, its nonce 32 bytes", after: resign(b.identity, 32)},
-		{name: "a nonce of 16 bytes", after: resign(b.identity, 16), want: ErrCertificate},
-		{name: "a nonce of 33 bytes", after: resign(b.identity, 33), want: ErrCertificate},
-		{name: "a critical option", change: func(c *ssh.Certificate) { c.CriticalOptions = map[string]string{"force-command": "/bin/true"} }, want: ErrCertificate},
-		{name: "source-address, which the library leaves to its caller", change: func(c *ssh.Certificate) { c.CriticalOptions = map[string]string{"source-address": "127.0.0.1/32"} }, want: ErrCertificate},
-		{name: "a critical option nobody defines", change: func(c *ssh.Certificate) { c.CriticalOptions = map[string]string{"nobody-defines@dromas.invalid": ""} }, want: ErrCertificate},
-		{name: "signed by another key", signer: other.identity, want: ErrCertificate},
-		{name: "the identity key as the working key", change: func(c *ssh.Certificate) { c.Key = b.identity.PublicKey() }, want: ErrCertificate},
-		{name: "a P-256 working key", change: func(c *ssh.Certificate) { c.Key = p256Key }, want: nil},
-		{name: "a P-384 working key", change: func(c *ssh.Certificate) { c.Key = p384Key }, want: ErrCertificate},
-		{name: "a small-order working key", change: func(c *ssh.Certificate) { c.Key = smallOrder }, want: ErrCertificate},
-		// Both dates are at or before 9999-12-31T23:59:59Z, so ssh-keygen's
-		// "forever" is no certificate of this protocol; and its form is refused
-		// before its dates are read: never "not begun" (#435).
-		{name: "ends a second after the last date", change: func(c *ssh.Certificate) { c.ValidBefore = last + 1 }, want: ErrCertificate},
-		{name: "never ends", change: func(c *ssh.Certificate) { c.ValidBefore = ssh.CertTimeInfinity }, want: ErrCertificate},
-		{name: "not begun and never ends", change: func(c *ssh.Certificate) { c.ValidAfter, c.ValidBefore = unix+3600, ssh.CertTimeInfinity }, want: ErrCertificate},
-		{name: "begins a second after the last date", change: func(c *ssh.Certificate) { c.ValidAfter, c.ValidBefore = last+1, last+2 }, want: ErrCertificate},
-		{name: "altered after it was signed", after: func(c *ssh.Certificate) { c.Serial++ }, want: ErrCertificate},
-
-		{name: "begins next second", change: func(c *ssh.Certificate) { c.ValidAfter = unix + 1 }, want: ErrCertificateTime},
-		{name: "begins at the last date's last second", change: func(c *ssh.Certificate) { c.ValidAfter, c.ValidBefore = last-1, last }, want: ErrCertificateTime},
-		{name: "ended this second", change: func(c *ssh.Certificate) { c.ValidBefore = unix }, want: ErrCertificateTime},
-		{name: "ended long ago", change: func(c *ssh.Certificate) { c.ValidAfter, c.ValidBefore = 1, 2 }, want: ErrCertificateTime},
+	for at, want := range map[time.Time]error{
+		now.Add(-MaxSkew):                              nil,
+		now.Add(-MaxSkew - time.Second):                ErrCertificateNotBegun,
+		now.Add(-MaxSkew + testLifetime - time.Second): nil,
+		now.Add(-MaxSkew + testLifetime):               ErrCertificateEnded,
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cert := b.rawCert(now)
-			if tc.change != nil {
-				tc.change(cert)
-			}
-			signer := tc.signer
-			if signer == nil {
-				signer = b.identity
-			}
-			if err := cert.SignCert(rand.Reader, signer); err != nil {
-				t.Fatal(err)
-			}
-			if tc.after != nil {
-				tc.after(cert)
-			}
-			// Through the wire form, as a verifier meets it.
-			key, err := ssh.ParsePublicKey(cert.Marshal())
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = CheckCertificate(b.id, key, now)
-			if tc.want == nil && err != nil {
-				t.Fatalf("refused: %v", err)
-			}
-			if tc.want != nil && !errors.Is(err, tc.want) {
-				t.Fatalf("got %v, want %v", err, tc.want)
-			}
-		})
+		if _, err := CheckCertificate(b.id, c.Statement(), c.Signature(), at); !errors.Is(err, want) || (want == nil) != (err == nil) {
+			t.Errorf("at %v: %v, want %v", at, err, want)
+		}
 	}
-
-	// Not a certificate at all.
-	if _, err := CheckCertificate(b.id, b.work.PublicKey(), now); !errors.Is(err, ErrCertificate) {
-		t.Errorf("a bare key: %v", err)
+	// No certificate of the identity key itself: its signature would read as
+	// a working key's, at a rank above a revocation.
+	if _, err := NewCertificate(b.id, b.identity, b.identity.PublicKey(), 7, now, testLifetime); !errors.Is(err, ErrCertificate) {
+		t.Errorf("a certificate of the identity key: %v", err)
 	}
-	// NewCertificate signs only with the identity it is given.
-	if _, err := NewCertificate(b.id, other.identity, b.work.PublicKey(), 1, now, testLifetime); err == nil {
-		t.Error("NewCertificate signed with a key that is not the identity")
-	}
-	if _, err := NewCertificate(b.id, b.identity, b.identity.PublicKey(), 1, now, testLifetime); !errors.Is(err, ErrCertificate) {
-		t.Errorf("NewCertificate certified the identity key: %v", err)
+	// Nor one the identity key does not sign.
+	if _, err := NewCertificate(b.id, b.work, b.work.PublicKey(), 7, now, testLifetime); err == nil {
+		t.Error("a certificate by another key than the identity's was made")
 	}
 }
 
-// TestCertificateAgainstSSHKeygen holds the check to stock ssh-keygen in both
-// directions: a certificate and a signature it makes verify here, and ones
-// made here verify there.
-func TestCertificateAgainstSSHKeygen(t *testing.T) {
-	if _, err := exec.LookPath("ssh-keygen"); err != nil {
-		t.Skip("ssh-keygen is not installed")
-	}
-	dir := t.TempDir()
-	run := func(stdin []byte, args ...string) ([]byte, error) {
-		cmd := exec.Command("ssh-keygen", args...)
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "SSH_AUTH_SOCK=")
-		cmd.Stdin = bytes.NewReader(stdin)
-		var out, errb bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &out, &errb
-		if err := cmd.Run(); err != nil {
-			return nil, errors.New(strings.TrimSpace(errb.String() + " " + err.Error()))
-		}
-		return out.Bytes(), nil
-	}
-	must := func(stdin []byte, args ...string) []byte {
-		t.Helper()
-		out, err := run(stdin, args...)
-		if err != nil {
-			t.Fatalf("ssh-keygen %v: %v", args, err)
-		}
-		return out
-	}
-	read := func(name string) []byte {
-		t.Helper()
-		b, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b
-	}
-	for _, k := range []string{"identity", "work", "plain"} {
-		must(nil, "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", k)
-	}
-	identityKey, _, _, _, err := ssh.ParseAuthorizedKey(read("identity.pub"))
+// Every rule of PROTOCOL.md §7 refuses a certificate that breaks it, as
+// ErrCertificate, before its dates are read; a working key of another type
+// is ErrIdentityType, as an identity of one is.
+func TestCertificateRules(t *testing.T) {
+	t.Parallel()
+	b, other := newCertMailbox(t), newCertMailbox(t)
+	now := time.Date(2026, 10, 10, 12, 0, 0, 0, time.UTC)
+	k44, err := mldsa.GenerateKey(mldsa.MLDSA44())
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := NewIdentity(identityKey.(ssh.CryptoPublicKey).CryptoPublicKey().(ed25519.PublicKey))
-	if err != nil {
-		t.Fatal(err)
+	good := b.rawStatement(t, now)
+	set := func(i int, v string) func([]string) []string {
+		return func(l []string) []string { l[i] = v; return l }
 	}
-	a := id.Address().String()
-	msg, ns := []byte("hello dromas\n"), MessageNamespace(id.Address())
-	now := time.Now()
-
-	// ssh-keygen's certificate and signature, checked here.
-	must(nil, "-q", "-s", "identity", "-I", CertificateKeyID, "-n", a, "-z", "7", "-V", "-1h:+45d", "-O", "clear", "work.pub")
-	sig := must(msg, "-Y", "sign", "-n", ns, "-f", "work-cert.pub")
-	signer, err := VerifySigned(id, msg, sig, ns, now)
-	if err != nil {
-		t.Fatalf("ssh-keygen's certificate and signature: %v", err)
-	}
-	if signer.Identity() || signer.Rank() != 7 {
-		t.Errorf("rank %d", signer.Rank())
-	}
-	// And the identity's own signature, as ssh-keygen makes it: the bare key, rank 0.
-	if s, err := VerifySigned(id, msg, must(msg, "-Y", "sign", "-n", ns, "-f", "identity"), ns, now); err != nil || !s.Identity() || s.Rank() != 0 {
-		t.Errorf("ssh-keygen's signature by the identity: %v", err)
-	}
-	// Without "-O clear" ssh-keygen adds five extensions, and with
-	// "-O force-command" a critical option: neither is the one form its
-	// makers write, and each is refused, the signature under it being over
-	// the bound before the certificate is read.
-	if err := os.Rename(filepath.Join(dir, "work-cert.pub"), filepath.Join(dir, "clear-cert.pub")); err != nil {
-		t.Fatal(err)
-	}
-	for serial, opts := range map[string][]string{"8": nil, "9": {"-O", "clear", "-O", "force-command=true"}} {
-		must(nil, append(append([]string{"-q", "-s", "identity", "-I", CertificateKeyID, "-n", a, "-z", serial, "-V", "-1h:+45d"}, opts...), "work.pub")...)
-		sig = must(msg, "-Y", "sign", "-n", ns, "-f", "work-cert.pub")
-		if _, err := VerifySigned(id, msg, sig, ns, now); err == nil {
-			t.Errorf("a certificate made with %q: taken", opts)
+	for _, tc := range []struct {
+		name string
+		edit func([]string) []string
+		sig  func([]byte) []byte
+		want error
+	}{
+		{"another tag", set(0, "dromas-cert-v2"), nil, ErrCertificate},
+		{"another mailbox", set(1, other.id.Address().String()), nil, ErrCertificate},
+		{"no address", set(1, "x"), nil, ErrCertificate},
+		{"serial 0", set(2, "0"), nil, ErrCertificate},
+		{"a serial past 2^53 − 1", set(2, "9007199254740992"), nil, ErrCertificate},
+		{"a serial with a leading zero", set(2, "07"), nil, ErrCertificate},
+		{"valid after not a time", set(3, "2026-10-10T12:00:00+00:00"), nil, ErrCertificate},
+		{"valid before not a time", set(4, "2026-10-10 12:00:00Z"), nil, ErrCertificate},
+		{"a second longer than the protocol's maximum", func(l []string) []string {
+			after, _ := ParseTime(l[3])
+			l[4] = after.Add(MaxCertificateLifetime + time.Second).Format(TimeLayout)
+			return l
+		}, nil, ErrCertificate},
+		{"the identity key certified", set(5, spkiB64(t, b.identity.PublicKey())), nil, ErrCertificate},
+		{"a working key not in base64's one encoding", set(5, spkiB64(t, b.work.PublicKey())+"\n"), nil, ErrCertificate},
+		{"a working key of another type", set(5, spkiB64(t, k44.PublicKey())), nil, ErrIdentityType},
+		{"no working key", set(5, base64.StdEncoding.EncodeToString([]byte("x"))), nil, ErrCertificate},
+		{"a seventh line", func(l []string) []string { return append(l, "x") }, nil, ErrCertificate},
+		{"a CR", set(2, "7\r"), nil, ErrCertificate},
+		{"signed by another identity", nil, func(st []byte) []byte { return other.signed(t, st) }, ErrCertificate},
+		{"a signature a byte short", nil, func(st []byte) []byte { return b.signed(t, st)[1:] }, ErrCertificate},
+		{"a signature with a bit flipped", nil, func(st []byte) []byte { s := b.signed(t, st); s[100] ^= 1; return s }, ErrCertificate},
+		{"no signature", nil, func([]byte) []byte { return nil }, ErrCertificate},
+	} {
+		lines := append([]string(nil), good...)
+		if tc.edit != nil {
+			lines = tc.edit(lines)
+		}
+		st := joined(lines)
+		sig := b.signed(t, st)
+		if tc.sig != nil {
+			sig = tc.sig(st)
+		}
+		for i, check := range []func() error{
+			func() error { _, err := CheckCertificate(b.id, st, sig, now); return err },
+			func() error { _, err := CheckCertificateRecord(b.id, st, sig); return err },
+		} {
+			err := check()
+			if i == 1 && strings.Contains(tc.name, "maximum") {
+				if err != nil { // a record is judged by every rule but its dates
+					t.Errorf("%s: a record refused: %v", tc.name, err)
+				}
+				continue
+			}
+			if !errors.Is(err, tc.want) || errors.Is(err, ErrCertificateTime) {
+				t.Errorf("%s: %v, want %v", tc.name, err, tc.want)
+			}
 		}
 	}
-
-	// A certificate and a signature made here, checked by ssh-keygen.
-	identity, err := ssh.ParsePrivateKey(read("identity"))
-	if err != nil {
-		t.Fatal(err)
+	if _, err := CheckCertificate(b.id, joined(good), b.signed(t, joined(good)), now); err != nil {
+		t.Fatalf("the statement every case changes: %v", err)
 	}
-	work, err := ssh.ParsePrivateKey(read("plain"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ours, err := NewCertificate(id, identity, work.PublicKey(), 9, now, testLifetime)
-	if err != nil {
-		t.Fatal(err)
-	}
-	certified, err := ours.Signer(work)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sig, err = Sign(certified, msg, ns)
-	if err != nil {
-		t.Fatal(err)
-	}
-	write := func(name string, b []byte) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
-			t.Fatal(err)
+	// Without its last LF, or with a byte after it.
+	st := joined(good)
+	for name, bad := range map[string][]byte{"no last LF": st[:len(st)-1], "a byte after": append(bytes.Clone(st), 'x')} {
+		if _, err := CheckCertificate(b.id, bad, b.signed(t, bad), now); !errors.Is(err, ErrCertificate) {
+			t.Errorf("%s: %v", name, err)
 		}
-	}
-	write("ours.sig", sig)
-	write("signers", []byte(a+" cert-authority "+string(read("identity.pub"))))
-	must(msg, "-Y", "verify", "-f", "signers", "-I", a, "-n", ns, "-s", "ours.sig")
-	// The control: listed as an ordinary key, the identity verifies nothing.
-	write("plain-signers", []byte(a+" "+string(read("identity.pub"))))
-	if _, err := run(msg, "-Y", "verify", "-f", "plain-signers", "-I", a, "-n", ns, "-s", "ours.sig"); err == nil {
-		t.Error("ssh-keygen verified with the identity listed as an ordinary key")
 	}
 }
 
-// A certificate's serial is its maker's clock, in seconds, or one above the
-// highest serial the maker knows of when the clock gives nothing higher: it
-// rises whatever the clock does, and is never 0.
 func TestSerialAt(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -452,48 +238,39 @@ func TestSerialAt(t *testing.T) {
 // (CheckCertificateRecord; PROTOCOL.md §12.4): what CheckCertificate refuses
 // at now for a date, it takes; what it refuses for anything else, it refuses.
 func TestARecordIsJudgedByEveryRuleButItsDates(t *testing.T) {
+	t.Parallel()
 	b, other := newCertMailbox(t), newCertMailbox(t)
 	now := time.Date(2026, 10, 25, 1, 0, 0, 0, time.UTC)
-	unix := uint64(now.Unix())
 	for _, tc := range []struct {
 		name   string
-		change func(*ssh.Certificate)
-		signer ssh.Signer
+		after  time.Time
+		before time.Time
+		by     certMailbox
 		record bool // whether a record is taken
 	}{
-		{name: "ended long ago", change: func(c *ssh.Certificate) { c.ValidAfter, c.ValidBefore = 1, 2 }, record: true},
-		{name: "not begun", change: func(c *ssh.Certificate) { c.ValidAfter = unix + 60 }, record: true},
-		{name: "not begun, ending at the last date", change: func(c *ssh.Certificate) { c.ValidAfter, c.ValidBefore = unix+60, uint64(LastDate.Unix()) }, record: true},
-		{name: "never ends", change: func(c *ssh.Certificate) { c.ValidBefore = ssh.CertTimeInfinity }},
-		{name: "ends a second after the last date", change: func(c *ssh.Certificate) { c.ValidBefore = uint64(LastDate.Unix()) + 1 }},
-		{name: "ends before it begins", change: func(c *ssh.Certificate) { c.ValidBefore = c.ValidAfter }},
-		{name: "another key id", change: func(c *ssh.Certificate) { c.KeyId = "work" }},
-		{name: "signed by another key", signer: other.identity},
+		{name: "ended long ago", after: time.Unix(1, 0), before: time.Unix(2, 0), record: true},
+		{name: "not begun", after: now.Add(time.Minute), before: now.Add(time.Hour), record: true},
+		{name: "not begun, ending at the last date", after: LastDate.Add(-time.Hour), before: LastDate, record: true},
+		{name: "ends before it begins", after: now, before: now.Add(-time.Second), record: true},
+		{name: "longer than the protocol's maximum", after: now.Add(-time.Hour), before: now.Add(MaxCertificateLifetime), record: true},
+		{name: "signed by another key", after: now.Add(-time.Hour), before: now.Add(time.Hour), by: other},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cert := b.rawCert(now)
-			if tc.change != nil {
-				tc.change(cert)
-			}
-			signer := tc.signer
-			if signer == nil {
-				signer = b.identity
-			}
-			if err := cert.SignCert(rand.Reader, signer); err != nil {
-				t.Fatal(err)
-			}
-			key, err := ssh.ParsePublicKey(cert.Marshal())
+			st, err := CertificateStatement(b.id.Address(), 7, tc.after, tc.before, b.work.PublicKey())
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Each case is refused for a date where the record was judged
-			// before: at now, or at its own start.
-			_, atNow := CheckCertificate(b.id, key, now)
-			_, atStart := CheckCertificate(b.id, key, time.Unix(int64(cert.ValidAfter), 0)) //nolint:gosec // a time in this test
+			by := tc.by
+			if by.id == nil {
+				by = b
+			}
+			sig := by.signed(t, st)
+			_, atNow := CheckCertificate(b.id, st, sig, now)
+			_, atStart := CheckCertificate(b.id, st, sig, tc.after)
 			if atNow == nil && atStart == nil {
 				t.Fatal("taken at now and at its start: this case is no test of the record")
 			}
-			_, err = CheckCertificateRecord(b.id, key)
+			_, err = CheckCertificateRecord(b.id, st, sig)
 			if tc.record && err != nil {
 				t.Fatalf("a record refused: %v", err)
 			}
@@ -504,10 +281,41 @@ func TestARecordIsJudgedByEveryRuleButItsDates(t *testing.T) {
 	}
 }
 
-// lastUnix is LastDate as a certificate names it.
-func TestLastUnixIsLastDate(t *testing.T) {
+// The working key on a certificate's line 6 is read before the certificate
+// is checked, by its form alone: an ML-DSA-87 key, ErrIdentityType for a
+// SubjectPublicKeyInfo of another algorithm, and ErrCertificate for anything
+// else (PROTOCOL.md §12.3 check 4).
+func TestCertificateKeyIsReadByItsFormAlone(t *testing.T) {
 	t.Parallel()
-	if got := LastDate.Unix(); got < 0 || uint64(got) != lastUnix {
-		t.Fatalf("LastDate is %d seconds, lastUnix %d", got, lastUnix)
+	b := newCertMailbox(t)
+	now := time.Now()
+	lines := b.rawStatement(t, now)
+	if k, err := CertificateKey(joined(lines)); err != nil || !k.Equal(b.work.PublicKey()) {
+		t.Fatalf("the working key: %v", err)
 	}
+	k65, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines[5] = spkiB64(t, k65.PublicKey())
+	if _, err := CertificateKey(joined(lines)); !errors.Is(err, ErrIdentityType) {
+		t.Errorf("an ML-DSA-65 key: %v", err)
+	}
+	lines[5] = "not base64!"
+	if _, err := CertificateKey(joined(lines)); !errors.Is(err, ErrCertificate) {
+		t.Errorf("not base64: %v", err)
+	}
+	if _, err := CertificateKey([]byte("dromas-cert-v1\n")); !errors.Is(err, ErrCertificate) {
+		t.Errorf("one line: %v", err)
+	}
+}
+
+// testPrekeyRecipient is a new post-quantum age recipient, a prekey's key.
+func testPrekeyRecipient(t testing.TB) string {
+	t.Helper()
+	k, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k.Recipient().String()
 }

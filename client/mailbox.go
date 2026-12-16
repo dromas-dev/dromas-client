@@ -1007,8 +1007,8 @@ type prekeyRecord struct {
 	// statement (PROTOCOL.md §5.2): none where the identity signed it.
 	Certificate          protocol.Bytes `json:"certificate,omitempty"`
 	CertificateSignature protocol.Bytes `json:"certificate_signature,omitempty"`
-	Made      string         `json:"made"`
-	Taken     string         `json:"taken,omitempty"`
+	Made                 string         `json:"made"`
+	Taken                string         `json:"taken,omitempty"`
 	// Going is set once the mailbox has decided to delete the key, before any
 	// of its files goes (removePrekey), so a key pruned is told from a key lost.
 	Going bool `json:"going,omitempty"`

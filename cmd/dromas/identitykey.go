@@ -212,4 +212,3 @@ func closeTerminal(in, out *os.File) {
 		_ = out.Close()
 	}
 }
-

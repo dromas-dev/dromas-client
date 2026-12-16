@@ -14,6 +14,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -165,14 +168,57 @@ func Line(t testing.TB, doc []byte, from, to protocol.Address, body string, at t
 	return l
 }
 
-// Sign signs an envelope's line with key, as the stock tools do.
-func Sign(t testing.TB, key *mldsa.PrivateKey, line []byte) []byte {
+// Signer is a key a test signs with as a mailbox does: its identity's, with
+// no Cert, or a working key's, under Cert.
+type Signer struct {
+	Key  *mldsa.PrivateKey
+	Cert *protocol.Certificate
+}
+
+// Rank is the rank s signs at (PROTOCOL.md §5): its certificate's serial, or
+// 0 for the identity.
+func (s Signer) Rank() uint64 {
+	if s.Cert == nil {
+		return 0
+	}
+	return s.Cert.Serial()
+}
+
+// Signature is s's signature over m, as the stock tools make one.
+func (s Signer) Signature(t testing.TB, m []byte) []byte {
 	t.Helper()
-	sig, err := protocol.Sign(key, line)
+	sig, err := protocol.Sign(s.Key, m)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return sig
+}
+
+// Sign signs an envelope's line as s, as a sender does: the line, with the
+// certificate's two members added where s is a working key (PROTOCOL.md
+// §9.1), and the signature over it, the two parts a plaintext begins with.
+func Sign(t testing.TB, s Signer, line []byte) [][]byte {
+	t.Helper()
+	line = Under(t, line, s.Cert)
+	return [][]byte{line, s.Signature(t, line)}
+}
+
+// Under is line, an envelope's line, with the members that carry cert added
+// before its closing brace: none where cert is nil.
+func Under(t testing.TB, line []byte, cert *protocol.Certificate) []byte {
+	t.Helper()
+	if cert == nil {
+		return line
+	}
+	i := bytes.LastIndexByte(line, '}')
+	if i < 0 {
+		t.Fatalf("no object in the line %q to add a certificate to", line)
+	}
+	members, err := json.Marshal(map[string]protocol.Bytes{"certificate": cert.Statement(), "certificate_signature": cert.Signature()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bytes.Join([][]byte{line[:i], []byte(","), members[1 : len(members)-1], line[i:]}, nil)
 }
 
 // Encrypt encrypts the parts, one after the other, to a mailbox's current
@@ -268,4 +314,60 @@ func List(t testing.TB, w http.ResponseWriter, r *http.Request, next http.Handle
 // Lists has s answer every list with it edited first (List).
 func Lists(t testing.TB, s *fakeserver.Server, edit func(*Listed)) {
 	s.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) { List(t, w, r, next, edit) })
+}
+
+// SignEnvelope signs env as s, as a sender does: the envelope names s's
+// certificate, where s is a working key, and s signs its line.
+func SignEnvelope(s Signer, env *protocol.Envelope) (line, signature []byte, err error) {
+	env.Certificate, env.CertificateSignature = nil, nil
+	if s.Cert != nil {
+		env.Certificate, env.CertificateSignature = s.Cert.Statement(), s.Cert.Signature()
+	}
+	return protocol.SignEnvelope(env, s.Key)
+}
+
+// openSSLVersion is what "openssl version" prints first: the library's name
+// and its major and minor version.
+var openSSLVersion = regexp.MustCompile(`\A(\S+) ([0-9]+)\.([0-9]+)\.`)
+
+// OpenSSL skips t unless the openssl on PATH is OpenSSL 3.5 or later, the
+// first release with ML-DSA, the stock tool an identity holder signs with
+// (PROTOCOL.md §12.7); LibreSSL, macOS's /usr/bin/openssl, has none.
+func OpenSSL(t testing.TB) {
+	t.Helper()
+	if _, err := exec.LookPath("openssl"); err != nil {
+		t.Skip("openssl is not installed")
+	}
+	out, err := exec.Command("openssl", "version").Output()
+	m := openSSLVersion.FindSubmatch(out)
+	if err != nil || m == nil {
+		t.Fatalf("openssl version: %q, %v", out, err)
+	}
+	major, _ := strconv.Atoi(string(m[2]))
+	minor, _ := strconv.Atoi(string(m[3]))
+	if string(m[1]) != "OpenSSL" || major < 3 || major == 3 && minor < 5 {
+		t.Skipf("this openssl has no ML-DSA, which OpenSSL 3.5 or later has: it is %s", bytes.TrimSpace(out))
+	}
+}
+
+// Served is a read of a mailbox whose identity document is doc, serving
+// statement and s's signature over it, with s's certificate beside them where
+// s is a working key (PROTOCOL.md §5.2).
+func (s Signer) Served(doc, statement, signature []byte) protocol.MailboxResponse {
+	br := protocol.MailboxResponse{Identity: doc, Prekey: statement, PrekeySignature: signature}
+	if s.Cert != nil {
+		br.Certificate, br.CertificateSignature = s.Cert.Statement(), s.Cert.Signature()
+	}
+	return br
+}
+
+// Renewal is the body of a renewal of statement and s's signature over it,
+// with s's certificate beside them where s is a working key (PROTOCOL.md
+// §5.2, §11.9).
+func (s Signer) Renewal(statement, signature []byte) protocol.PrekeyRequest {
+	req := protocol.PrekeyRequest{Prekey: statement, PrekeySignature: signature}
+	if s.Cert != nil {
+		req.Certificate, req.CertificateSignature = s.Cert.Statement(), s.Cert.Signature()
+	}
+	return req
 }

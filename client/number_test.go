@@ -13,7 +13,6 @@ import (
 	"github.com/dromas-dev/dromas-client/client"
 	"github.com/dromas-dev/dromas-client/internal/forge"
 	"github.com/dromas-dev/dromas-client/protocol"
-	"golang.org/x/crypto/ssh"
 )
 
 // A mailbox numbers a certificate by its own clock, and the prekey and working
@@ -58,7 +57,8 @@ func restoreWith(t *testing.T, e *env, b *client.Mailbox, now func() time.Time) 
 func servedCertificate(t *testing.T, e *env, b *client.Mailbox) uint64 {
 	t.Helper()
 	st, sig := e.srv.Prekey(b.Address())
-	_, by, err := protocol.VerifyPrekey(b.Identity(), st, sig, e.clock.Now())
+	cst, csig := e.srv.CurrentCertificate(b.Address())
+	_, by, err := protocol.VerifyPrekey(b.Identity(), st, sig, cst, csig, e.clock.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestAMailboxNumbersByItsClock(t *testing.T) {
 	if first != clock() || servedSerial(t, e, b) != first || servedCertificate(t, e, b) != first {
 		t.Fatalf("a new mailbox's number is %d, its prekey's %d and its certificate's %d, and its clock reads %d", first, servedSerial(t, e, b), servedCertificate(t, e, b), clock())
 	}
-	for _, name := range []string{prekeyFile(b, first, ".agekey"), workFile(b, first, ""), workFile(b, first, "-cert.pub")} {
+	for _, name := range []string{prekeyFile(b, first, ".agekey"), workFile(b, first, ""), workFile(b, first, ".cert")} {
 		if !exists(name) {
 			t.Fatalf("a new mailbox does not hold %s", name)
 		}
@@ -249,6 +249,7 @@ func TestARestoredMailboxShownAnOlderRecordNumbersAboveItAll(t *testing.T) {
 	b := e.mailbox()
 	first := numberOf(t, b)
 	st, sig := e.srv.Prekey(b.Address())
+	cst, csig := e.srv.CurrentCertificate(b.Address())
 	for range 2 {
 		if _, err := b.Rekey(ctx); err != nil {
 			t.Fatal(err)
@@ -260,7 +261,9 @@ func TestARestoredMailboxShownAnOlderRecordNumbersAboveItAll(t *testing.T) {
 	r := restore(t, e, b)
 	op := watchWith(e, func(w http.ResponseWriter, req *http.Request, next http.Handler) bool {
 		if req.Method == http.MethodGet && req.URL.Path == mailboxPath(b) {
-			e.serve(w, req, next, func(br *protocol.MailboxResponse) { br.Prekey, br.PrekeySignature = st, sig })
+			e.serve(w, req, next, func(br *protocol.MailboxResponse) {
+				br.Prekey, br.PrekeySignature, br.Certificate, br.CertificateSignature = st, sig, cst, csig
+			})
 			return true
 		}
 		return false
@@ -313,7 +316,7 @@ func TestARenewalIsNumberedAboveTheMailboxsOwnRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := ssh.ParsePrivateKey(key)
+	id, err := protocol.ParseKey(key)
 	if err != nil {
 		t.Fatal(err)
 	}

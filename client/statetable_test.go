@@ -2,6 +2,7 @@ package client_test
 
 import (
 	"context"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -22,7 +23,6 @@ import (
 	"github.com/dromas-dev/dromas-client/client"
 	"github.com/dromas-dev/dromas-client/internal/forge"
 	"github.com/dromas-dev/dromas-client/protocol"
-	"golang.org/x/crypto/ssh"
 )
 
 var update = flag.Bool("update", false, "write testdata/statetable.golden from this run")
@@ -281,11 +281,11 @@ func certsRecord(t *testing.T, dir string, through uint64) *protocol.Revocations
 	if err != nil {
 		t.Fatal(err)
 	}
-	signer, err := ssh.ParsePrivateKey(key)
+	signer, err := protocol.ParseKey(key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := protocol.IdentityOf(signer.PublicKey())
+	id, err := protocol.NewIdentity(signer.PublicKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +337,7 @@ func identityElsewhere(t *testing.T, dir string) {
 
 // holderKey is the identity key of the mailbox in dir: its own file, or the one
 // its holder keeps (identityElsewhere).
-func holderKey(dir string) (ssh.Signer, error) {
+func holderKey(dir string) (*mldsa.PrivateKey, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, "identity"))
 	if errors.Is(err, fs.ErrNotExist) {
 		raw, err = os.ReadFile(dir + ".identity")
@@ -345,7 +345,7 @@ func holderKey(dir string) (ssh.Signer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ssh.ParsePrivateKey(raw)
+	return protocol.ParseKey(raw)
 }
 
 // A stateCommand is a command as the CLI runs it, on the mailbox in dir, as a
@@ -417,15 +417,11 @@ func stateCommands() []stateCommand {
 			if err != nil {
 				return "", err
 			}
-			work, _, _, _, err := ssh.ParseAuthorizedKey([]byte(r.WorkingKey))
+			sig, err := protocol.Sign(holder, r.Certificate)
 			if err != nil {
 				return "", err
 			}
-			c, err := protocol.NewCertificate(b.Identity(), holder, work, r.LowestSerial, e.clock.Now(), time.Duration(r.Lifetime)*time.Second)
-			if err != nil {
-				return "", err
-			}
-			p, err := b.InstallCertificate(ctx, ssh.MarshalAuthorizedKey(c.PublicKey()))
+			p, err := b.InstallCertificate(ctx, sig)
 			if p == nil {
 				return "", err
 			}
@@ -733,8 +729,8 @@ func normalize(s string, e *env, dir string, peer *client.Mailbox) string {
 	}
 	s = strings.ReplaceAll(s, peer.Address().String(), "peer")
 	if id, err := os.ReadFile(filepath.Join(dir, "identity")); err == nil { //nolint:gosec // a test mailbox's own file
-		if signer, err := ssh.ParsePrivateKey(id); err == nil {
-			if pid, err := protocol.IdentityOf(signer.PublicKey()); err == nil {
+		if signer, err := protocol.ParseKey(id); err == nil {
+			if pid, err := protocol.NewIdentity(signer.PublicKey()); err == nil {
 				s = strings.ReplaceAll(s, pid.Address().String(), "own")
 			}
 		}

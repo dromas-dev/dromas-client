@@ -28,6 +28,24 @@ func recordLine(t *testing.T, b *client.Mailbox) []byte {
 	return append(line, '\n')
 }
 
+// sameRecord reports whether got is the line want is, a revocation record of
+// mailbox b, but for its signature, which is hedged and so new each time it is
+// made (PROTOCOL.md §3.2): got's verifies for b's address.
+func sameRecord(t *testing.T, b *client.Mailbox, got, want []byte) bool {
+	t.Helper()
+	var g, w protocol.Revocations
+	if protocol.Unmarshal(got, &g) != nil || protocol.Unmarshal(want, &w) != nil || len(got) != len(want) || got[len(got)-1] != '\n' {
+		return false
+	}
+	if _, err := protocol.VerifyRevocation(b.Address(), g.Identity, g.Revocation); err != nil {
+		return false
+	}
+	g.Revocation, w.Revocation = nil, nil
+	gl, _ := json.Marshal(g)
+	wl, _ := json.Marshal(w)
+	return bytes.Equal(gl, wl)
+}
+
 // Init writes the mailbox's revocation record to the new file its owner names:
 // the line Revocation gives, which a server takes and which verifies, in a file
 // its owner's alone. On a registered mailbox, Init writes the record and
@@ -46,7 +64,7 @@ func TestInitWritesTheRevocationRecordWhereItsOwnerSays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := recordLine(t, b); !bytes.Equal(got, want) {
+	if want := recordLine(t, b); !sameRecord(t, b, got, want) {
 		t.Fatalf("the file holds %q, and revocation make prints %q", got, want)
 	}
 	var r protocol.Revocations
@@ -69,7 +87,7 @@ func TestInitWritesTheRevocationRecordWhereItsOwnerSays(t *testing.T) {
 	if c.Address() != b.Address() || numberOf(t, c) != n {
 		t.Error("init again changed the mailbox")
 	}
-	if got, err := os.ReadFile(again.RevocationFile); err != nil || !bytes.Equal(got, recordLine(t, b)) {
+	if got, err := os.ReadFile(again.RevocationFile); err != nil || !sameRecord(t, b, got, recordLine(t, b)) {
 		t.Errorf("init again wrote %q, %v", got, err)
 	}
 	if more := e.srv.Requests()[calls:]; len(more) != 0 {
@@ -143,7 +161,7 @@ func TestARevocationFileThatIsThereIsRefused(t *testing.T) {
 	if _, err := client.Init(t.Context(), dir, opt); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(opt.RevocationFile); err != nil || !bytes.Equal(got, recordLine(t, b)) {
+	if got, err := os.ReadFile(opt.RevocationFile); err != nil || !sameRecord(t, b, got, recordLine(t, b)) {
 		t.Errorf("the next init wrote %q, %v", got, err)
 	}
 }

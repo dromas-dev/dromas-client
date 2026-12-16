@@ -3,8 +3,7 @@ package client_test
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,7 +23,6 @@ import (
 	"github.com/dromas-dev/dromas-client/internal/fakeserver"
 	"github.com/dromas-dev/dromas-client/internal/forge"
 	"github.com/dromas-dev/dromas-client/protocol"
-	"golang.org/x/crypto/ssh"
 )
 
 // A command that learns part way that its mailbox is finished, an answer on the
@@ -517,11 +515,7 @@ func peerRevoked(err error) bool {
 // signed: one that does not verify.
 func notItsRecord(t *testing.T, a *client.Mailbox) *protocol.Revocations {
 	t.Helper()
-	_, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signer, err := ssh.NewSignerFromKey(key)
+	signer, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -814,7 +808,7 @@ func partwayCases() []partwayCase {
 			if err != nil {
 				t.Fatal(err)
 			}
-			line := certify(t, a, identityKey(t, a), r, protocol.SerialAt(e.clock.Now(), r.LowestSerial-1), e.clock.Now())
+			line := certify(t, identityKey(t, a), r)
 			return partwaySet{dir: a.Dir(), a: a, run: func(ctx context.Context) (any, error) { return a.InstallCertificate(ctx, line) }}
 		}},
 		{"init, restored from its identity alone", "Init", func(t *testing.T, e *env) partwaySet {

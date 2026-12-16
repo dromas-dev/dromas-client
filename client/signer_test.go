@@ -3,8 +3,7 @@ package client_test
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -13,7 +12,6 @@ import (
 	"time"
 
 	"filippo.io/age"
-	"golang.org/x/crypto/ssh"
 
 	"github.com/dromas-dev/dromas-client/client"
 	"github.com/dromas-dev/dromas-client/internal/fakeserver"
@@ -60,50 +58,46 @@ func TestAFirstContactReaderTakesEitherSigner(t *testing.T) {
 // certificateOf makes a certificate of a new working key, serial n, by the
 // identity of mailbox b, and returns its signer: what whoever holds the
 // identity can make.
-func certificateOf(t *testing.T, e *env, b *client.Mailbox, n uint64) ssh.Signer {
+func certificateOf(t *testing.T, e *env, b *client.Mailbox, n uint64) forge.Signer {
 	t.Helper()
-	_, key, err := ed25519.GenerateKey(rand.Reader)
+	work, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
 		t.Fatal(err)
 	}
-	work, err := ssh.NewSignerFromKey(key)
+	cert, err := protocol.NewCertificate(b.Identity(), identityKey(t, b).Key, work.PublicKey(), n, e.clock.Now(), testCertLife)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cert, err := protocol.NewCertificate(b.Identity(), identityKey(t, b), work.PublicKey(), n, e.clock.Now(), testCertLife)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := ssh.NewCertSigner(cert.PublicKey().(*ssh.Certificate), work)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s
+	return forge.Signer{Key: work, Cert: cert}
 }
 
 // upload sends a prekey statement at serial n signed by by to mailbox a's
 // server, with a pass by pass, as anyone holding them can, and returns the
 // code the server answers, or "" for none.
-func upload(t *testing.T, e *env, a *client.Mailbox, by ssh.Signer, n uint64, pass ssh.Signer) protocol.Code {
+func upload(t *testing.T, e *env, a *client.Mailbox, by forge.Signer, n uint64, pass forge.Signer) protocol.Code {
 	t.Helper()
 	k, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &protocol.Prekey{Address: a.Address(), Rank: rankOf(by), Serial: n, Key: k.Recipient().String(), NotAfter: e.clock.Now().Add(24 * time.Hour).Truncate(time.Second)}
-	sig, err := protocol.Sign(by, p.Statement(), protocol.PrekeyNamespace(a.Address()))
+	p := &protocol.Prekey{Address: a.Address(), Rank: by.Rank(), Serial: n, Key: k.Recipient().String(), NotAfter: e.clock.Now().Add(24 * time.Hour).Truncate(time.Second)}
+	sig, err := protocol.Sign(by.Key, p.Statement())
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, _ := json.Marshal(protocol.PrekeyRequest{Prekey: p.Statement(), PrekeySignature: sig})
+	req := protocol.PrekeyRequest{Prekey: p.Statement(), PrekeySignature: sig}
+	if by.Cert != nil {
+		req.Certificate, req.CertificateSignature = by.Cert.Statement(), by.Cert.Signature()
+	}
+	body, _ := json.Marshal(req)
 	return put(t, e, a, "/prekey", body, pass)
 }
 
 // put PUTs body to mailbox a's path rest with a pass by pass, and returns
 // the code the server answers, or "" for none.
-func put(t *testing.T, e *env, a *client.Mailbox, rest string, body []byte, pass ssh.Signer) protocol.Code {
+func put(t *testing.T, e *env, a *client.Mailbox, rest string, body []byte, pass forge.Signer) protocol.Code {
 	t.Helper()
-	h, _, err := protocol.NewPass(pass, a.Address(), strings.TrimPrefix(e.srv.URL, "http://"), e.clock.Now())
+	h, _, err := protocol.NewPass(pass.Key, a.Address(), pass.Rank(), strings.TrimPrefix(e.srv.URL, "http://"), e.clock.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +164,8 @@ func TestADocumentIsReadForItsMaximumAlone(t *testing.T) {
 	})
 	a := e.mailbox()
 	st, sig := e.srv.Prekey(a.Address())
-	if _, by, err := protocol.VerifyPrekey(a.Identity(), st, sig, e.clock.Now()); err != nil || by.Certificate() == nil || by.Certificate().Lifetime() != time.Duration(short)*time.Second {
+	cst, csig := e.srv.CurrentCertificate(a.Address())
+	if _, by, err := protocol.VerifyPrekey(a.Identity(), st, sig, cst, csig, e.clock.Now()); err != nil || by.Certificate() == nil || by.Certificate().Lifetime() != time.Duration(short)*time.Second {
 		t.Fatalf("the statement taken: %v, %+v", err, by)
 	}
 }
@@ -207,7 +202,8 @@ func TestACertificateTooLongIsMadeAgainAtTheServersMaximum(t *testing.T) {
 		t.Fatalf("the next command's renewal: %v", err)
 	}
 	st, sig := e.srv.Prekey(a.Address())
-	_, by, err := protocol.VerifyPrekey(a.Identity(), st, sig, e.clock.Now())
+	cst, csig := e.srv.CurrentCertificate(a.Address())
+	_, by, err := protocol.VerifyPrekey(a.Identity(), st, sig, cst, csig, e.clock.Now())
 	if err != nil || by.Certificate() == nil || by.Certificate().Lifetime() != time.Duration(short)*time.Second {
 		t.Fatalf("the statement taken: %v, %+v", err, by)
 	}
@@ -261,13 +257,15 @@ func TestAnIdentityStatementItDidNotMake(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.Rank, p.Serial, p.Key = 0, p.Serial+5, k.Recipient().String()
-	sig, err := protocol.Sign(identityKey(t, a), p.Statement(), protocol.PrekeyNamespace(a.Address()))
+	sig, err := protocol.Sign(identityKey(t, a).Key, p.Statement())
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if x, ok := forge.ReadOf(r); ok && x == a.Address() {
-			e.serve(w, r, next, func(br *protocol.MailboxResponse) { br.Prekey, br.PrekeySignature = p.Statement(), sig })
+			e.serve(w, r, next, func(br *protocol.MailboxResponse) {
+				br.Prekey, br.PrekeySignature, br.Certificate, br.CertificateSignature = p.Statement(), sig, nil, nil
+			})
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -286,7 +284,9 @@ func TestAnIdentityStatementItDidNotMake(t *testing.T) {
 	}
 	e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if x, ok := forge.ReadOf(r); ok && x == a.Address() {
-			e.serve(w, r, next, func(br *protocol.MailboxResponse) { br.Prekey, br.PrekeySignature = p.Statement(), sig })
+			e.serve(w, r, next, func(br *protocol.MailboxResponse) {
+				br.Prekey, br.PrekeySignature, br.Certificate, br.CertificateSignature = p.Statement(), sig, nil, nil
+			})
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -347,7 +347,7 @@ func TestAReaderTakesTheIdentityAndACertificateAboveTheRevocation(t *testing.T) 
 	if _, err := a.Rekey(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if certs, err := a.RevokeEarlier(ctx); err != nil || certs == nil || !certs.Revokes(old.PublicKey().(*ssh.Certificate).Serial) {
+	if certs, err := a.RevokeEarlier(ctx); err != nil || certs == nil || !certs.Revokes(old.Rank()) {
 		t.Fatalf("revoke earlier: %+v, %v", certs, err)
 	}
 	messageAs(t, e, a, b, identityKey(t, a), "by the identity, after a revocation of certificates")
@@ -395,13 +395,15 @@ func TestAnIdentityStatementAfterACertificatesIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.Rank, p.Serial = 0, p.Serial+10
-	sig, err := protocol.Sign(identityKey(t, a), p.Statement(), protocol.PrekeyNamespace(a.Address()))
+	sig, err := protocol.Sign(identityKey(t, a).Key, p.Statement())
 	if err != nil {
 		t.Fatal(err)
 	}
 	op := watchWith(e, func(w http.ResponseWriter, r *http.Request, next http.Handler) bool {
 		if x, ok := forge.ReadOf(r); ok && x == a.Address() {
-			e.serve(w, r, next, func(br *protocol.MailboxResponse) { br.Prekey, br.PrekeySignature = p.Statement(), sig })
+			e.serve(w, r, next, func(br *protocol.MailboxResponse) {
+				br.Prekey, br.PrekeySignature, br.Certificate, br.CertificateSignature = p.Statement(), sig, nil, nil
+			})
 			return true
 		}
 		return false
@@ -470,7 +472,10 @@ func TestThePassIsTheIdentitysOrTheCurrentCertificates(t *testing.T) {
 	if _, err := a.RevokeEarlier(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if code := put(t, e, a, "/acl", acl, old); code != protocol.CodeCertificateRevoked {
+	// A pass names its signer by rank alone, and the server holds a pass to
+	// the current certificate: one by any other is superseded, a revoked one
+	// among them (PROTOCOL.md §8).
+	if code := put(t, e, a, "/acl", acl, old); code != protocol.CodeCertificateSuperseded {
 		t.Errorf("a revoked certificate's pass: %q", code)
 	}
 	if code := upload(t, e, a, old, numberOf(t, a)+10, old); code != protocol.CodeCertificateRevoked {
@@ -493,9 +498,9 @@ func TestThePassIsTheIdentitysOrTheCurrentCertificates(t *testing.T) {
 
 // passAt reads mailbox a's ACL with a pass by pass, and returns the problem
 // the server answers, if any.
-func passAt(t *testing.T, e *env, a *client.Mailbox, pass ssh.Signer) (protocol.Code, protocol.Problem) {
+func passAt(t *testing.T, e *env, a *client.Mailbox, pass forge.Signer) (protocol.Code, protocol.Problem) {
 	t.Helper()
-	h, _, err := protocol.NewPass(pass, a.Address(), strings.TrimPrefix(e.srv.URL, "http://"), e.clock.Now())
+	h, _, err := protocol.NewPass(pass.Key, a.Address(), pass.Rank(), strings.TrimPrefix(e.srv.URL, "http://"), e.clock.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -679,7 +684,7 @@ func TestARevokedCurrentCertificateLeavesTheIdentitysPass(t *testing.T) {
 		if identity {
 			by = identityKey(t, a)
 		}
-		h, _, err := protocol.NewPass(by, a.Address(), strings.TrimPrefix(e.srv.URL, "http://"), e.clock.Now())
+		h, _, err := protocol.NewPass(by.Key, a.Address(), by.Rank(), strings.TrimPrefix(e.srv.URL, "http://"), e.clock.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -721,9 +726,9 @@ func TestARevokedCurrentCertificateLeavesTheIdentitysPass(t *testing.T) {
 
 // getAs GETs mailbox a's path rest with a pass by pass, and returns the code
 // the server answers, or "" for none.
-func getAs(t *testing.T, e *env, a *client.Mailbox, rest string, pass ssh.Signer) protocol.Code {
+func getAs(t *testing.T, e *env, a *client.Mailbox, rest string, pass forge.Signer) protocol.Code {
 	t.Helper()
-	h, _, err := protocol.NewPass(pass, a.Address(), strings.TrimPrefix(e.srv.URL, "http://"), e.clock.Now())
+	h, _, err := protocol.NewPass(pass.Key, a.Address(), pass.Rank(), strings.TrimPrefix(e.srv.URL, "http://"), e.clock.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -753,7 +758,7 @@ func passRank(t *testing.T, e *env, a *client.Mailbox, authorization string) uin
 	if err != nil {
 		t.Fatalf("not a pass: %v", err)
 	}
-	by, err := p.Verify(a.Identity(), strings.TrimPrefix(e.srv.URL, "http://"), e.clock.Now())
+	by, err := p.Verify(a.Identity(), passCert(t, e, a, p), strings.TrimPrefix(e.srv.URL, "http://"), e.clock.Now())
 	if err != nil {
 		t.Fatalf("the pass: %v", err)
 	}
@@ -769,7 +774,8 @@ func TestACertificateRunsNoLongerThanTheProtocolsMaximum(t *testing.T) {
 	e.srv.SetPolicy(protocol.ServerDocument{MaxCertificateLifetime: protocol.MaxInteger})
 	a := e.mailbox()
 	st, sig := e.srv.Prekey(a.Address())
-	_, by, err := protocol.VerifyPrekey(a.Identity(), st, sig, e.clock.Now())
+	cst, csig := e.srv.CurrentCertificate(a.Address())
+	_, by, err := protocol.VerifyPrekey(a.Identity(), st, sig, cst, csig, e.clock.Now())
 	if err != nil || by.Certificate() == nil || by.Certificate().Lifetime() != protocol.MaxCertificateLifetime {
 		t.Fatalf("the statement taken: %v, %+v", err, by)
 	}
@@ -787,7 +793,8 @@ func TestTheOwnersCertificateLifetimeShortensACertificate(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, sig := e.srv.Prekey(a.Address())
-	_, by, err := protocol.VerifyPrekey(a.Identity(), st, sig, e.clock.Now())
+	cst, csig := e.srv.CurrentCertificate(a.Address())
+	_, by, err := protocol.VerifyPrekey(a.Identity(), st, sig, cst, csig, e.clock.Now())
 	if err != nil || by.Certificate() == nil || by.Certificate().Lifetime() != opt.CertificateLifetime {
 		t.Fatalf("the statement taken: %v, %+v", err, by)
 	}

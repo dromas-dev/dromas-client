@@ -557,7 +557,7 @@ func TestAMailboxWhoseClockGoesBackFetchesNothing(t *testing.T) {
 	e.srv.SetMiddle(nil)
 	// Control: at that clock the message would be refused, so the stop above is
 	// what kept it. The certificate it is signed under has not begun.
-	began, cerr := protocol.CertificateBegan(statement(t, sender, numberOf(t, sender), ".txt.sig"))
+	began, cerr := protocol.CertificateBegan(statement(t, sender, numberOf(t, sender), ".cert"))
 	if cerr != nil || !began.After(e.clock.Now().Add(off)) {
 		t.Fatalf("the sender's certificate began %v, which is not after the reader's clock: the test does not reach the case", began)
 	}

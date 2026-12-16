@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dromas-dev/dromas-client/internal/forge"
 	"github.com/dromas-dev/dromas-client/protocol"
 )
 
@@ -20,11 +21,7 @@ import (
 // stolen").
 func TestTheGuidesRevocationByTheHolderIsARecordTheMailboxKeeps(t *testing.T) {
 	t.Parallel()
-	for _, tool := range []string{"ssh-keygen", "openssl"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skip(tool + " is not installed")
-		}
-	}
+	forge.OpenSSL(t)
 	page, err := os.ReadFile(filepath.Join("..", "docs", "guide.md"))
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +52,6 @@ func TestTheGuidesRevocationByTheHolderIsARecordTheMailboxKeeps(t *testing.T) {
 	sh := strings.NewReplacer("<address>", b.Address().String(), "<serial>", strconv.FormatUint(serial, 10)).Replace(script.String())
 	cmd := exec.Command("sh", "-ec", sh) //nolint:gosec // the guide's own commands
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "SSH_AUTH_SOCK=")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("the guide's commands: %v: %s", err, out)
 	}
