@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Regenerates the dromas v1 test vectors with stock tools only: bash, od, base64, fold,
-# sha256sum, ssh-keygen and openssl (dgst -sha384, base64), plus age >= 1.3 for the three ciphertexts.
+# sha256sum, ssh-keygen and openssl (dgst -sha384, base64; for mldsa/, OpenSSL 3.5 or later), plus age >= 1.3 for the three ciphertexts.
 # Everything is deterministic (Ed25519 signatures are), except what is made once and kept:
 # each certificate (ssh-keygen puts a random nonce in one), each signature by C's P-256 identity or A's P-256
 # working key (an ECDSA signature differs each time it is made) and each message/*.age.
@@ -90,7 +90,7 @@ identity_doc() { printf 'dromas-v1\nssh-ed25519 %s\n' "$(bin "$(str "$(asc ssh-e
 p256_doc() { printf 'dromas-v1\necdsa-sha2-nistp256 %s\n' "$(bin "$(p256_wire "$@")" | b64)"; }
 
 KEYS=$(mktemp -d) # private keys live only here, and only while this runs
-cleanup() { local k; for k in a b c a-work b-work a-work-2 c-work a-work-p256 small-work; do rm -f "$KEYS/$k" "$KEYS/$k.pub" "$KEYS/$k-cert.pub"; done; rmdir "$KEYS"; }
+cleanup() { local k; for k in a b c a-work b-work a-work-2 c-work a-work-p256 small-work; do rm -f "$KEYS/$k" "$KEYS/$k.pub" "$KEYS/$k-cert.pub"; done; rm -f "$KEYS/other-65.pem" "$KEYS/other-44.pem"; rmdir "$KEYS"; }
 trap cleanup EXIT
 
 printf '%s\n' "$NOW" > now
@@ -820,3 +820,63 @@ at problem-bad-key-types-a-string '{"code":"unsupported_key_type","status":400,"
 at problem-bad-param-a-number '{"code":"invalid_request","status":400,"param":7}'
 at problem-ok-record '{"type":"tag:dromas.dev,2026-10-26:errors/mailbox_revoked","title":"Mailbox revoked","status":410,"detail":"this mailbox is revoked","code":"mailbox_revoked","record":{"type":"revocation_record","identity":"%s","revocation_signature":"%s"}}' "$ID_A" "$REV" # a read of a revoked mailbox carries its record
 at problem-bad-record-another-type '{"code":"mailbox_revoked","status":410,"record":{"type":"revocation","identity":"%s","revocation_signature":"%s"}}' "$ID_A" "$REV" # held to its type as a record alone is
+
+# mldsa/: the vectors of ML-DSA-87 (FIPS 204), each made by OpenSSL 3.5 or later from a PUBLISHED test seed: the
+# ML-DSA-keyGen-FIPS204 seeds of NIST's ACVP server (input/<name>.ml-dsa-<n>: the seed, then the public key ACVP gives
+# for it, in hex; README.md § `mldsa/` names each test case). Signatures are deterministic
+# (-pkeyopt deterministic:1, which FIPS 204 §3.4 keeps for tests), so every file regenerates byte for byte.
+case $(openssl version) in
+  OpenSSL\ 3.[5-9]* | OpenSSL\ 3.[1-9][0-9]* | OpenSSL\ [4-9].* | OpenSSL\ [1-9][0-9].*) ;;
+  *) echo "mldsa/ needs OpenSSL 3.5 or later for ML-DSA, and openssl is $(openssl version)" >&2; exit 1 ;;
+esac
+mkdir -p mldsa/a mldsa/b mldsa/identity mldsa/key mldsa/sig
+# A key file from a seed, in an OpenSSL output form (seed-only is the one a client reads), held to ACVP's public key.
+mlkey() { # <input file> <algorithm> <out> [form]
+  openssl genpkey -algorithm "$2" -pkeyopt hexseed:"$(sed -n 1p "$1")" -provparam ml-dsa.output_formats="${4:-seed-only}" -out "$3"
+  openssl pkey -in "$3" -pubout -outform DER | tail -c +23 | od -An -v -tx1 | tr -d ' \n' | cmp -s - <(sed -n 2p "$1" | tr -d '\n') ||
+    { echo "$3: the seed of $1 does not give the public key ACVP gives" >&2; exit 1; }
+}
+spki() { openssl pkey -in "$1" -pubout -outform DER; } # a key file's SubjectPublicKeyInfo, DER
+for m in a b; do
+  mlkey "mldsa/input/$m.ml-dsa-87" ML-DSA-87 "mldsa/$m/key.pem"
+  { printf 'dromas-v1\n'; spki "mldsa/$m/key.pem"; } > "mldsa/$m/identity.doc"
+  address < "mldsa/$m/identity.doc" > "mldsa/$m/address"
+done
+# Documents a reader refuses: two of another type (another ML-DSA parameter set), the rest malformed.
+for n in 65 44; do
+  mlkey "mldsa/input/other.ml-dsa-$n" "ML-DSA-$n" "$KEYS/other-$n.pem"
+  { printf 'dromas-v1\n'; spki "$KEYS/other-$n.pem"; } > "mldsa/identity/unsupported-ml-dsa-$n.doc"
+done
+head -c -1 mldsa/a/identity.doc > mldsa/identity/truncated.doc
+{ cat mldsa/a/identity.doc; printf '\0'; } > mldsa/identity/trailing-byte.doc
+spki mldsa/a/key.pem > mldsa/identity/no-tag.doc
+{ printf 'dromas-v2\n'; spki mldsa/a/key.pem; } > mldsa/identity/wrong-tag.doc
+{ printf 'dromas-v1\r\n'; spki mldsa/a/key.pem; } > mldsa/identity/crlf.doc
+{ printf 'dromas-v1\n'; openssl pkey -in mldsa/a/key.pem -pubout; } > mldsa/identity/pem.doc # PEM, openssl's default, for DER
+# id-ml-dsa-87 with NULL parameters, which RFC 9881 §2 says MUST be absent: each length two longer.
+{ printf 'dromas-v1\n'; bin 30820a34300d06096086480165030403130500; spki mldsa/a/key.pem | tail -c +18; } > mldsa/identity/parameters-null.doc
+# The key's BIT STRING claiming one unused bit, which A's key, its last byte even, leaves a valid DER BIT STRING.
+{ printf 'dromas-v1\n'; spki mldsa/a/key.pem | head -c 21; printf '\1'; spki mldsa/a/key.pem | tail -c +23; } > mldsa/identity/unused-bits.doc
+# Key files a client refuses: OpenSSL's default form (the seed and the expanded key), the expanded key alone, and a
+# seed-only key of another parameter set.
+mlkey mldsa/input/a.ml-dsa-87 ML-DSA-87 mldsa/key/bad-seed-and-expanded.pem seed-priv
+mlkey mldsa/input/a.ml-dsa-87 ML-DSA-87 mldsa/key/bad-expanded-only.pem priv-only
+cp "$KEYS/other-65.pem" mldsa/key/bad-ml-dsa-65.pem
+# Signatures over two fixed messages, A's and B's, each checked by openssl as it is made; then A's over text.txt in
+# other forms, each of which a verifier refuses.
+printf '' > mldsa/sig/empty.txt
+printf 'dromas-v1 ML-DSA-87 test message\n' > mldsa/sig/text.txt
+mlsign() { # <key> <message> <signature> [pkeyutl options]
+  openssl pkeyutl -sign -rawin -inkey "$1" -in "$2" -out "$3" -pkeyopt deterministic:1 "${@:4}"
+}
+for m in a b; do
+  for t in empty text; do
+    mlsign "mldsa/$m/key.pem" "mldsa/sig/$t.txt" "mldsa/sig/ok-$m-$t.sig"
+    openssl pkeyutl -verify -rawin -inkey "mldsa/$m/key.pem" -in "mldsa/sig/$t.txt" -sigfile "mldsa/sig/ok-$m-$t.sig" > /dev/null
+  done
+done
+X=$(od -An -v -tx1 mldsa/sig/ok-a-text.sig | tr -d ' \n')
+bin "${X:0:9252}" > mldsa/sig/bad-short.sig # the last byte cut: 4,626 bytes
+bin "${X}00" > mldsa/sig/bad-long.sig       # a zero byte after it: 4,628 bytes
+bin "${X:0:4626}$(printf %02x $((16#${X:4626:2} ^ 1)))${X:4628}" > mldsa/sig/bad-flipped.sig # byte 2,313's low bit flipped
+mlsign mldsa/a/key.pem mldsa/sig/text.txt mldsa/sig/bad-context.sig -pkeyopt context-string:dromas # a context string not empty
