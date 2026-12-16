@@ -12,8 +12,10 @@
 #                            account (scripts/windows-as-account.ps1)
 #
 # The tests build with -tags dromas_nofsync, so no write is flushed to the
-# disk (client/fsync.go): a test kills a process, never the machine. -short
-# skips the long tests, each of which says so; CI never passes it. On macOS,
+# disk (client/fsync.go) but bbolt's one flush of each database it makes,
+# which no option of bbolt's skips: a test kills a process, never the
+# machine. -short skips the long tests, each of which says so; CI never
+# passes it. On macOS,
 # Windows and the BSDs ./sh is left to the Linux runs: the script is held to
 # GNU's and uutils' tools (README.md § Stock tools instead of Go), and its tests, a few
 # thousand short processes, take from 3 to more than 20 minutes on a Mac,
