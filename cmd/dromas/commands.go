@@ -1408,7 +1408,7 @@ request: one "certificate_request" line. Save the line's certificate, decoded
 from base64, as request.cert in the directory of the identity key file, run
 the line's command there, with the key file's own name in place of identity,
 and bring the signature it writes, request.cert.sig, back to dromas cert
-install. The command is OpenSSL 3.5 or later's.
+install. The command needs OpenSSL 3.5 or later.
 
 The certificate's serial is at least the request's lowest_serial, and the
 certificate runs for max_certificate_lifetime_seconds. A request made later
