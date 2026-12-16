@@ -1414,21 +1414,18 @@ If the revocation of a mailbox's certificates covers the certificate that the ma
 
 A mailbox whose identity is kept elsewhere signs under certificates. The identity holder makes the mailbox's certificates and revocations. The mailbox keeps its working keys, prekeys, and state.
 
-- **The mailbox makes and keeps each working key.** The identity holder certifies only the working key's public half. The steps run in this order:
-  1. The mailbox gives the identity holder the public key and the lowest certificate serial that the certificate may have. That lowest serial is one above the highest certificate serial the mailbox knows of for itself (Section 7).
-  2. The identity holder sets the certificate serial by Section 7, at that lowest serial or above. The identity holder makes the certificate run no longer than the server's maximum (Section 11.18), and never longer than the protocol's maximum (Section 7). The identity holder gives the mailbox the certificate's statement and the identity's signature over it.
+- **The mailbox makes and keeps each working key.** The identity holder signs only the certificate's statement. The steps run in this order:
+  1. The mailbox writes the certificate's statement (Section 7) for the working key's public half, and gives it to the identity holder. The certificate serial is one above the highest certificate serial the mailbox knows of for itself (Section 7). The certificate begins the skew allowance before the mailbox's clock, and runs no longer than the server's maximum (Section 11.18).
+  2. The identity holder checks the statement before signing it: the address is the identity's; the certificate serial is above every revocation serial the identity holder has made (Section 10.2); the certificate runs no longer than the protocol's maximum (Section 7); and the working key is the one the identity holder means to certify, never the identity key. The identity holder gives the mailbox the identity's signature over the statement.
 
-     For example, with OpenSSL, where `work.pub` holds the working key's public key as `openssl pkey -pubout` writes it, `identity.pem` holds the identity's private key as a PKCS#8 file of the seed alone [RFC 5958] [RFC 9881], and `AFTER` and `BEFORE` hold the two times:
+     For example, with OpenSSL, where `request.cert` holds the statement and `identity.pem` holds the identity's private key as a PKCS#8 file of the seed alone [RFC 5958] [RFC 9881]:
 
-         key=$(openssl pkey -pubin -in work.pub -outform DER | openssl base64 -A)
-         printf 'dromas-cert-v1\n%s\n%s\n%s\n%s\n%s\n' "$A" "$SERIAL" "$AFTER" "$BEFORE" "$key" > cert
-         openssl pkeyutl -sign -rawin -inkey identity.pem -in cert -out cert.sig
+         openssl pkeyutl -sign -rawin -inkey identity.pem -in request.cert -out request.cert.sig
 
      `openssl genpkey -algorithm ML-DSA-87 -provparam ml-dsa.output_formats=seed-only` writes a private key in that form.
   3. The mailbox checks the certificate against each of these:
      - every rule of Section 7;
-     - a certificate serial no lower than the one the mailbox gave;
-     - the key the mailbox made.
+     - the statement the mailbox gave, byte for byte.
   4. The mailbox renews under the certificate (Section 11.9). The mailbox uses any certificate that began less than an hour before the mailbox's clock (Section 12.4) only after that hour has passed.
 
   A prekey never leaves the mailbox. The identity holder has no key that decrypts messages.
@@ -1443,7 +1440,7 @@ A mailbox whose identity is kept elsewhere signs under certificates. The identit
 - **The remedy (Section 12.6) is split into these steps, in this order:**
   1. The identity holder runs steps 1 and 2.
   2. The mailbox makes a new working key, never one made before the revocation.
-  3. The identity holder certifies the new working key above the revocation serial.
+  3. The mailbox writes the new working key's certificate statement above the revocation serial, and the identity holder signs it (steps 1 and 2 above).
   4. The mailbox renews under the new certificate (step 3).
 
 ## 13. What a server stores, and for how long
