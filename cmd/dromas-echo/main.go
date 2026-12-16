@@ -46,8 +46,10 @@ const usage = `usage: dromas-echo --identity <key file> [--signer identity|certi
 Runs an echo mailbox until interrupted: every message that passes every check
 is answered, signed, with what was checked and the body it carried.
 
-  --identity  the echo mailbox's identity, an OpenSSH key file; the mailbox
-              is registered at its first start
+  --identity  the echo mailbox's identity, an ML-DSA-87 key file as its seed
+              alone (openssl genpkey -algorithm ML-DSA-87 -provparam
+              ml-dsa.output_formats=seed-only); the mailbox is registered at
+              its first start
   --signer    identity (the default), where the identity signs, or
               certificate, where a working key it certifies signs: for good,
               once the mailbox is registered or renewed so

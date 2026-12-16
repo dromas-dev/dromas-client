@@ -31,7 +31,7 @@ func (r *reported) Errorf(format string, args ...any) {
 
 // read is a mailbox's read as a server answers it, with one header set.
 func read(t *testing.T, name, value string) []string {
-	const body = `{"identity":"c3NoLWVkMjU1MTk=","prekey":"cHJla2V5","prekey_signature":"c2ln","sender_key_types":["ssh-ed25519"]}` + "\n"
+	const body = `{"identity":"c3NoLWVkMjU1MTk=","prekey":"cHJla2V5","prekey_signature":"c2ln"}` + "\n"
 	r := &reported{TB: t}
 	srv := apitest.Handler(r, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

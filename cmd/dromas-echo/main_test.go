@@ -2,12 +2,10 @@ package main
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"flag"
 	"io"
@@ -27,7 +25,6 @@ import (
 	"github.com/dromas-dev/dromas-client/client"
 	"github.com/dromas-dev/dromas-client/internal/fakeserver"
 	"github.com/dromas-dev/dromas-client/protocol"
-	"golang.org/x/crypto/ssh"
 )
 
 // clock is a settable clock shared by the server, the echo mailbox and its
@@ -88,19 +85,20 @@ func (e *env) mailbox() *client.Mailbox {
 	return b
 }
 
-// newKey writes a new Ed25519 identity key as ssh-keygen does.
+// newKey writes a new ML-DSA-87 identity key as openssl genpkey does with
+// ml-dsa.output_formats=seed-only.
 func newKey(t *testing.T) string {
 	t.Helper()
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
 		t.Fatal(err)
 	}
-	block, err := ssh.MarshalPrivateKey(priv, "")
+	file, err := protocol.MarshalKey(priv)
 	if err != nil {
 		t.Fatal(err)
 	}
 	name := filepath.Join(t.TempDir(), "identity")
-	if err := os.WriteFile(name, pem.EncodeToMemory(block), 0o600); err != nil {
+	if err := os.WriteFile(name, file, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return name

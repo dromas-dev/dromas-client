@@ -1437,9 +1437,9 @@ certificate_signs_messages_until.`, protocol.TTL/(24*time.Hour)),
 
 func (e *cli) installCmd() *cobra.Command {
 	return command("install <file>", "check the certificate of the last request, and renew under it",
-		`Check the signature in the file, as openssl pkeyutl -sign writes one over the
-certificate of the request dromas cert request printed last, and publish a new
-prekey under that certificate. The certificate is checked by every rule a
+		`Check the signature in the file, as openssl pkeyutl writes one when the
+request's command signs the certificate of the request dromas cert request
+printed last, and publish a new prekey under that certificate. The certificate is checked by every rule a
 verifier holds it to, for this mailbox's working key, at a serial no lower than
 the request's.
 
