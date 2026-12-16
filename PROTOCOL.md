@@ -1218,6 +1218,7 @@ A server lists at most 64 deprecations, 64 sunsets, and 64 capabilities. A clien
 ### 12.1. Keys and the clock
 
 - **A client MUST NOT derive a prekey from a seed.** Forward secrecy rests on the deletion of each retired prekey (Section 15.3), and whoever holds a seed can make every prekey again.
+- **A client makes each identity key and each working key from a fresh seed, as FIPS 204 Section 3.6.1 requires, and MUST NOT derive the seed from a passphrase or from another key.** Whoever holds what a seed came from can make the key again.
 - **A client MUST NOT adopt a server's `Date` as the client's clock.** A mailbox checks everything against its own clock (Section 15.7).
 - **A client MUST check the `Date` of every answer from its server that carries one (RFC 9110 §6.6.1), against the client's own clock, before the client uses anything of that answer.** Where the two differ by more than 5 minutes, either way, the client MUST fail the call and use nothing of the answer. A client checks no answer that lacks a `Date`, or whose `Date` is not an HTTP-date (RFC 9110 §5.6.7). A pass carries only its end, so a server accepts a pass from a clock as far behind as the pass is long, and this check bounds a slow clock in its place (Section 15.7).
 - **A client uses a key that decrypts messages on the messages the client fetches (Section 12.3), and on nothing else a server sends.**
@@ -1231,16 +1232,16 @@ A server lists at most 64 deprecations, 64 sunsets, and 64 capabilities. A clien
   - The client refuses a served identity document of a key type that the client does not verify, and seals nothing.
   - The client pins the served identity only after something that identity signed has verified, which is the served prekey statement or a revocation. A later lookup never replaces the pin.
 - **The prekey statement:**
-  - the signature verifies by Section 5.4, with that identity's document as the input;
+  - the signature verifies by Section 5.4, with that identity's document and the certificate that the lookup carries beside the statement as the inputs (Section 5.2);
   - the prekey statement meets every rule of Section 6:
-    - the form and namespace;
+    - the form;
     - line 2 the recipient's address;
     - line 3 the rank of the signer;
     - the key;
     - the `not_after` not passed;
     - the prekey statement not earlier than any prekey statement the sender has seen (Section 5.3).
 
-  The sender records the prekey statement's `(c, p)` once the statement's signature, form, namespace, address and rank have checked, and no revocation that the sender keeps covers its signer. The statement must also be not earlier than any the sender has seen. The sender records the value whatever the key's type, the `not_after`, and whether the recipient's client verifies the sender's key type (Section 7) then find.
+  The sender records the prekey statement's `(c, p)` once the statement's signature, form, address and rank have checked, and no revocation that the sender keeps covers its signer. The statement must also be not earlier than any the sender has seen. The sender records the value whatever the key's type and the `not_after` then find.
 - **Revocations:**
   - The sender verifies any revocation of the recipient's address or certificates that the lookup carries, and keeps each one that verifies (Section 12.5).
   - The sender posts nothing to an address if the sender keeps a revocation of that address, and makes no call about that address.
@@ -1278,17 +1279,17 @@ A client drains its mailbox: it lists (Section 11.11), fetches the message of ea
 **The checks, in this order.** Each check but check 9 names the code it refuses with. A client MUST NOT accept a message that does not clear every check.
 
 1. **Check 1, decryption.** The reader decrypts the file, in age's binary format (Section 9.4), trying every retained prekey (`decrypt_error`). A reader MUST refuse a file without exactly one native stanza as `decrypt_error`, before any key agreement. No server accepts such a file as a send (Section 11.10, step 7).
-2. **Check 2, layout.** The plaintext has the layout of Section 9.2: the envelope on line 1, then a signature block from line 2 to the first END line, followed by LF (`malformed_message`).
+2. **Check 2, layout.** The plaintext has the layout of Section 9.2: the envelope on line 1, then the 4,627 bytes of the signature (`malformed_message`).
 3. **Check 3, JSON.** The envelope is one JSON object, read by Section 3.3's rules for a JSON text, the rule on types aside, and the envelope's body meets the same rules (`invalid_envelope`). Check 6 reads the types of the envelope's members. The client passes the body on unchanged.
 4. **Check 4, identity.** The sender's identity document comes from the envelope's `identity`.
-   - The document is base64, has the form of Section 4.1, and has a key in its type's one encoding that meets the key checks of the key's type (`invalid_identity`).
+   - The document is base64, and has the form of Section 4.1 (`invalid_identity`).
    - `from` MUST be the document's hash (`sender_mismatch`).
    - The reader refuses a well-formed document whose hash is `from` and whose key type the reader does not verify, as `unsupported_key_type`.
 
 5. **Check 5, signature.** The signature meets all of these (`invalid_signature`):
    - the signature is over line 1 exactly as decrypted;
-   - the signature is in the namespace `dromas-msg-v1:<this mailbox>`;
-   - the signature verifies by Section 5.4, with that identity's document as the input.
+   - the envelope carries both of `certificate` and `certificate_signature`, each in base64, or neither (Section 9.1);
+   - the signature verifies by Section 5.4, with that identity's document and the envelope's certificate, if it carries one, as the inputs.
 6. **Check 6, envelope.** The reader checks the rest of the envelope, in this order:
 
    | Order | Rule | Otherwise |
@@ -1406,7 +1407,15 @@ A mailbox whose identity is kept elsewhere signs under certificates. The identit
 
 - **The mailbox makes and keeps each working key.** The identity holder certifies only the working key's public half. The steps run in this order:
   1. The mailbox gives the identity holder the public key and the lowest certificate serial that the certificate may have. That lowest serial is one above the highest certificate serial the mailbox knows of for itself (Section 7).
-  2. The identity holder sets the certificate serial by Section 7, at that lowest serial or above. The identity holder makes the certificate run no longer than the server's maximum (Section 11.18), and never longer than the protocol's maximum (Section 7).
+  2. The identity holder sets the certificate serial by Section 7, at that lowest serial or above. The identity holder makes the certificate run no longer than the server's maximum (Section 11.18), and never longer than the protocol's maximum (Section 7). The identity holder gives the mailbox the certificate's statement and the identity's signature over it.
+
+     For example, with OpenSSL, where `work.pub` holds the working key's public key as `openssl pkey -pubout` writes it, `identity.pem` holds the identity's private key as a PKCS#8 file of the seed alone [RFC 5958] [RFC 9881], and `AFTER` and `BEFORE` hold the two times:
+
+         key=$(openssl pkey -pubin -in work.pub -outform DER | openssl base64 -A)
+         printf 'dromas-cert-v1\n%s\n%s\n%s\n%s\n%s\n' "$A" "$SERIAL" "$AFTER" "$BEFORE" "$key" > cert
+         openssl pkeyutl -sign -rawin -inkey identity.pem -in cert -out cert.sig
+
+     `openssl genpkey -algorithm ML-DSA-87 -provparam ml-dsa.output_formats=seed-only` writes a private key in that form.
   3. The mailbox checks the certificate against each of these:
      - every rule of Section 7;
      - a certificate serial no lower than the one the mailbox gave;
@@ -1436,13 +1445,12 @@ A server chooses how it stores things. A server promises a client the following:
   - the mailbox's identity document;
   - the mailbox's state (Section 11.6);
   - the current statement and the statement's signature, as they were sent;
-  - the current signer and, where the signer is a certificate, the certificate serial;
-  - the sender key types that the mailbox declared;
+  - the current signer and, where the signer is a certificate, the certificate and its signature, as they were sent;
   - when the mailbox was registered;
   - the mailbox's account, if the mailbox has one;
   - the mailbox's ACL.
 
-  The server serves the current statement and the statement's signature as they were sent. The server stores no private key, no pass, and no record of when the mailbox was last seen.
+  The server serves the current statement, the statement's signature and the current certificate as they were sent. The server stores no private key, no pass, and no record of when the mailbox was last seen.
 - **Per address.** For an address with or without a mailbox, the server stores the identity document and the revocations that the address's identity made (Section 10). The server keeps both kinds permanently, a revocation of certificates replaced only by a higher one (Section 10.2), and so keeps the identity document permanently too. The server serves each one to anyone who looks up the address. Anyone can make an identity and revoke its address, so what a server keeps of addresses grows without bound, at the rate that Section 11.15 counts revocations.
 - **A server keeps a mailbox until nothing valid for the mailbox is left.** That date is the later of:
   - the latest `not_after` of any prekey statement that the server accepted for the mailbox, plus the TTL;
@@ -1468,7 +1476,7 @@ A server chooses how it stores things. A server promises a client the following:
 Nothing is final until version 1 is declared stable. From that declaration on:
 
 - **Unknown members are read as Section 3.3 says.**
-- **The identity document and the signed statements match their formats exactly.** The signed statements are the prekey statement, the pass, and the two revocation statements. A new format needs a new tag. Each namespace is versioned on its own.
+- **The identity document and the signed statements match their formats exactly.** The signed statements are the prekey statement, the certificate, the pass, and the two revocation statements. A new format needs a new tag.
 - **A new member is optional.**
 - **A server MAY add a route.** Section 11.2 says how a client reads a route that a server does not offer.
 - **Versions (Section 11.17).** A client names its version on every request. A server says when it stops accepting a version:
@@ -1476,26 +1484,25 @@ Nothing is final until version 1 is declared stable. From that declaration on:
   - with a `Sunset` on every answer to a version that the server will stop accepting;
   - with `410 client_version_unsupported` when the server has stopped accepting that version.
 - **Between a client and a server, compatibility runs one way.** A server accepts every version that its policy has not retired, older versions included. A client needs a server that implements the version the client names: nothing in this specification makes a newer client work with an older server.
-- **Between two mailboxes, compatibility runs both ways inside a major.** A client reads what a client of an older or a newer minor sends: the envelope's new members are optional, and a sender whose key type the recipient's client may lack writes only where Section 7 lets it.
+- **Between two mailboxes, compatibility runs both ways inside a major.** A client reads what a client of an older or a newer minor sends: the envelope's new members are optional.
 - **Features outside version 1.0.** Every feature that a server offers outside version 1.0 is a capability that the server lists in the server's document (Section 11.18). A client uses such a feature of a server only where that server lists the capability. A check that a client makes at a party other than the client's server, named in the client's own configuration, is not a feature of a server, and needs no capability. `latest_version` enables no feature.
 - **`dromas-revoke-v1` stays valid permanently.** A revocation signed in advance therefore keeps working.
-- **A new identity key type is an addition inside v1.** The identity document has one form for every type (Section 4.1), so a type defined later needs no new tag. A new identity key type is optional. A mailbox declares such a type once its client verifies the type (Section 7).
+- **A new identity key type is an addition inside v1.** The identity document has one form for every type (Section 4.1), so a type defined later needs no new tag. A new identity key type is optional, and a reader that does not verify it refuses its messages as `unsupported_key_type` (Section 12.3, check 4). The version that defines such a type adds with it an optional member by which a mailbox declares that its client verifies the type, so that a sender of that type writes only to a mailbox that declared it. ML-DSA-87 stays a type that every client verifies.
 - **A new prekey type is an addition inside v1 in the same way (Section 6).**
 
 What version 1 fixes, and how each fixed part can grow inside version 1:
 
 | Fixed | Grows by |
 |---|---|
-| The identity document and the signed statements, byte for byte (Sections 4.1, 6, 8, 10) | a new format under a new tag; a new identity or prekey key type |
-| A certificate's type, key id, principal and one form, with no critical option or extension; its validity, a window checked at the verifier, whose longest is each server's own (Sections 5.2, 11.18) | a new certificate format under a new key id |
-| The two signer forms, their ranks, and the order `(c, p)` (Section 5) | nothing |
-| The namespaces, `dromas-<purpose>-v1:<address>` | a new purpose |
-| A signature's form and its bound (Section 3.2) | a new key type, which raises the bound if its signatures are longer |
-| The plaintext: the envelope, the signature block, the padding (Section 9) | the envelope's optional members; `v` changes only for a breaking change |
+| The identity document and the signed statements, byte for byte (Sections 4.1, 6, 7, 8, 10) | a new format under a new tag; a new identity or prekey key type |
+| A certificate's validity, a window checked at the verifier, whose longest is each server's own (Sections 7, 11.18) | nothing |
+| The two signer forms, their ranks, how a signed object names its signer, and the order `(c, p)` (Section 5) | nothing |
+| A signature: ML-DSA-87, pure, with the empty context string, of exactly 4,627 bytes (Section 3.2) | a new identity key type, with its own signature and its own size |
+| The plaintext: the envelope, the signature, the padding (Section 9) | the envelope's optional members; `v` changes only for a breaking change |
 | JSON as Section 3.3 reads it; a byte member's one encoding; a message's ciphertext as a send's body | nothing |
 | The largest ciphertext, 16 MiB (Section 11.10) | a new version of the protocol |
 | The routes, methods, statuses, codes and members (`api/openapi.yaml`) | a route; an optional member; a code, which a client that does not know the code reads by the answer's status |
-| The pass's scheme and its three parameters (Section 8) | a new scheme |
+| The pass's scheme and its four parameters (Section 8) | a new scheme |
 | An error's `type` (Section 11.3); the link (Section 4.3) | a new code |
 
 ## 15. Security considerations
