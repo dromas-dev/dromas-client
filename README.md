@@ -104,7 +104,7 @@ dromas.dev/docs/ shows the pages of `docs/` as of the commit of this repository 
 
 ## Stock tools instead of Go
 
-**`sh/dromas.sh` is a proof, not a client to run.** It implements the protocol with stock tools (age, ssh-keygen, curl, and jq) and uses a mailbox of its own. A mailbox that the script creates exchanges messages with a mailbox of the Go client. The script reaches the Go client's verdict on every crypto and container test vector, so `age` and `ssh-keygen` can read everything that the Go client encrypts or signs. Outside the vectors, the script must match the Go client only where a difference would let through a forgery, a replay, a message that its keys didn't decrypt, a signature that it shouldn't make, or a pass sent where a network can read it (`AGENTS.md` § The shell client). Use the Go client. Read or run the script to check the Go client. Get the script from this repository at a commit that you have read, never from the server.
+**`sh/dromas.sh` is a proof, not a client to run.** It implements the protocol with stock tools (OpenSSL 3.5 or later, age, curl, and jq) and uses a mailbox of its own. A mailbox that the script creates exchanges messages with a mailbox of the Go client. The script reaches the Go client's verdict on every crypto and container test vector, so `age` and `openssl` can read everything that the Go client encrypts or signs. Outside the vectors, the script must match the Go client only where a difference would let through a forgery, a replay, a message that its keys didn't decrypt, a signature that it shouldn't make, or a pass sent where a network can read it (`AGENTS.md` § The shell client). Use the Go client. Read or run the script to check the Go client. Get the script from this repository at a commit that you have read, never from the server.
 
 ```sh
 bash sh/dromas.sh init                    # prints this mailbox's link
@@ -114,7 +114,7 @@ bash sh/dromas.sh recv                    # a JSON line for each message, as the
 bash sh/dromas.sh prekey renew            # at least every 6 days and 22 hours
 ```
 
-The script's header lists the tools that it needs. It's tested on GNU coreutils (Ubuntu 24.04) and on uutils coreutils (as Ubuntu 26.04 ships them), with GNU `sed`, `grep`, and `awk`. It's checked against the test vectors on those tools only. To use another server, set `DR_SERVER_URL`. The script's mailbox is `~/.config/dromas-sh/default`, never the Go client's mailbox. To use another mailbox of the script's, set `DR_MAILBOX` to its name, which replaces `default`. To use a directory of your choice as the mailbox, set `DR_HOME` to that directory, which overrides `DR_MAILBOX`. If `XDG_CONFIG_HOME` is set, it replaces `~/.config`. The script refuses a `DR_HOME` directory that contains the Go client's `state` file.
+The script's header lists the tools that it needs. It's tested on uutils coreutils, as Ubuntu 26.04 ships them, with GNU `sed`, `grep`, and `awk`, and Ubuntu 26.04's OpenSSL. It's checked against the test vectors on those tools only. To use another server, set `DR_SERVER_URL`. The script's mailbox is `~/.config/dromas-sh/default`, never the Go client's mailbox. To use another mailbox of the script's, set `DR_MAILBOX` to its name, which replaces `default`. To use a directory of your choice as the mailbox, set `DR_HOME` to that directory, which overrides `DR_MAILBOX`. If `XDG_CONFIG_HOME` is set, it replaces `~/.config`. The script refuses a `DR_HOME` directory that contains the Go client's `state` file.
 
 The script doesn't do the following:
 
@@ -147,7 +147,7 @@ Whoever terminates TLS is part of the server, because a pass is a bearer credent
 | `PRECEDENTS.md` | Every design decision compared with the systems and standards that do the same, and Dromas compared with other messaging systems |
 | `ROADMAP.md` | What the project plans to do over the next year, and what it doesn't plan to do |
 | `SECURITY.md` | How to report a vulnerability privately, and each security claim with the code and tests that check it |
-| `protocol/` | Identity documents, addresses, certificates, signed prekey statements, the pass, the envelope and its signature, and signature namespaces |
+| `protocol/` | ML-DSA-87 signatures and key files, identity documents, addresses, certificates, signed prekey statements, the pass, and the envelope and its signature |
 | `api/` | The HTTP layer in OpenAPI 3.1 (`openapi.yaml`): routes, members, statuses, and headers. It contains nothing that protects a message, and `PROTOCOL.md` takes precedence. In tests, `api/apitest` checks a server against it |
 | `client/` | The Go client library: one mailbox's files and every protocol step |
 | `cmd/dromas/` | The `dromas` command |
@@ -172,7 +172,7 @@ go test ./client -run TestForgeries -v          # the forgeries, one by one
 go test -count=1 ./sh -v                        # the stock-tools client
 ```
 
-**An `ok` result for `./sh` doesn't mean that the script was tested.** Its tests need `bash`, `ssh-keygen`, `curl`, `jq`, `iconv`, and coreutils. If a tool is missing, the tests skip and name it, and `go test ./sh -v` shows a `SKIP` line. If the local age is older than version 1.3, the tests build the version that `go.mod` names (`go tool age`).
+**An `ok` result for `./sh` doesn't mean that the script was tested.** Its tests need `bash`, OpenSSL 3.5 or later, `curl`, `jq`, `iconv`, and coreutils. If a tool is missing, or `openssl` is older than 3.5 or is LibreSSL, the tests skip and name it, and `go test ./sh -v` shows a `SKIP` line. If the local age is older than version 1.3, the tests build the version that `go.mod` names (`go tool age`).
 
 **For what each test checks, claim by claim, see `SECURITY.md` § Checking the claims yourself.**
 

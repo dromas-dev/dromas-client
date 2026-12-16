@@ -77,7 +77,7 @@ Each page follows the published standard for its kind. A rule of this file says 
   - Judge a fix by what peers doing the same job do. A fix that adds code, state, a guard or hedging words is suspect.
 - **Before v1, choose the correct fix.** Backwards compatibility and an unchanged wire carry no weight.
   - 🛑 **Nor does a rule, format or behaviour of our own** (the server's, the spec's, a client's files, the script's). One that forces a workaround is a design question: put it to the maintainer with the best design for every side and its cost, and change every side together. It hides as a command changing shape, a workaround for the other side's rule, a known variance, or a reason that names what is already written.
-  - **Nor does an old tool.** Assume a current client and a modern library; what the oldest `ssh-keygen` or `age` can do is never a reason for or against a design. The script's minimum versions follow the design.
+  - **Nor does an old tool.** Assume a current client and a modern library; what the oldest `openssl` or `age` can do is never a reason for or against a design. The script's minimum versions follow the design.
 - 🛑 **A failure case gets the plainest recovery; write down its cost, never guard it.** A failure case is a lost or rolled-back state, a crash between two writes, a missing volume, a clock far off, or an owner's misconfiguration, even where a hostile server acts during one.
   - The client detects the failure, tells its owner once, and recovers the simplest way. The docs state the cost in one place.
   - Add no counter, floor, marker, set or refusal to make a failure look like the normal case.
