@@ -77,7 +77,7 @@ Each design decision of Dromas beside the standards and deployed systems that ma
 
 ### Certificate serials
 
-**Ours** (§5.2): a serial is its maker's clock in seconds, or, where that is not above the highest the maker knows of for the mailbox, one above that; a verifier compares serials and never reads one as a time.
+**Ours** (§7): a serial is its maker's clock in seconds, or, where that is not above the highest the maker knows of for the mailbox, one above that; a verifier compares serials and never reads one as a time.
 
 | System | What it does | Source |
 |---|---|---|
@@ -104,7 +104,7 @@ Each design decision of Dromas beside the standards and deployed systems that ma
 | JWS, DSSE | Payload and signature as base64 members of a JSON object | RFC 7515 §7.2.1, DSSE `envelope.md`, read 2026-10-13 |
 
 **Where ours differs:**
-- Raw, with no length prefix and no delimiter, where JWS and DSSE carry base64 members: the envelope's identity names the one key type, which fixes the signature's length, so a prefix would state that length a second time.
+- Raw, with no length prefix and no delimiter, where JWS and DSSE carry base64 members: the signer's key type, read from the signed envelope before the signature is taken, fixes the signature's length, as an algorithm identifier names a signature's algorithm in X.509 ([RFC 5280](https://www.rfc-editor.org/rfc/rfc5280) §4.1.1.2), TLS 1.3 ([RFC 8446](https://www.rfc-editor.org/rfc/rfc8446) §4.4.3) and COSE's `alg` ([RFC 9052](https://www.rfc-editor.org/rfc/rfc9052) §3.1), read 2026-12-16; so a prefix would state that length a second time.
 - The recipient is signed, in the envelope's `to`: it stops a recipient passing a message on, the flaw of this order ("surreptitious forwarding") that Davis ([USENIX 2001](https://www.usenix.org/legacy/publications/library/proceedings/usenix01/davis.html), read 2026-11-25) and age's author ([words.filippo.io](https://words.filippo.io/dispatches/age-authentication/), read 2026-10-13) name.
 - One signature, verified on the line exactly as decrypted: the rules gitsign (GHSA-7rmh-48mx-2vwc), GitLab (issue 407252) and git before 2.20 broke (read 2026-10-13).
 - No sender is kept at rest (§13, §15.8), as Signal's subpoena answers hold only "the date and time a user registered" and the last connection ([signal.org/bigbrother](https://signal.org/bigbrother/), read 2026-11-25); but no sealed sender, since the limits and the ACL count the sender's pass.
@@ -242,7 +242,7 @@ Each design decision of Dromas beside the standards and deployed systems that ma
 
 ### Signatures
 
-**Ours** (§3.2, §5.2): a signature has one form, the bytes `ssh-keygen -Y sign` writes, which a verifier writes back and compares; a certificate has one form, with no critical option and no extension.
+**Ours** (§3.2, §7): a signature has one form, the bytes `ssh-keygen -Y sign` writes, which a verifier writes back and compares; a certificate has one form, with no critical option and no extension.
 
 | System | What it does | Source |
 |---|---|---|
@@ -262,16 +262,17 @@ Each design decision of Dromas beside the standards and deployed systems that ma
 
 ### Key types
 
-**Ours** (§4.1, §7): every identity key type v1.0 defines is mandatory to verify; a mailbox declares the optional sender key types it verifies, and its server refuses a sender it rules out.
+**Ours** (§4.1, §14): ML-DSA-87, the one identity key type v1.0 defines, is mandatory to verify; a type added inside v1 is optional, and arrives with an optional member by which a mailbox declares the identity key types its client verifies, so that a sender of that type writes only to a mailbox that declares it.
 
 | System | What it does | Source |
 |---|---|---|
 | TLS 1.3, JOSE | Mandatory and optional algorithms | RFC 8446 §9.1, RFC 7518 §3.1, read 2026-10-13 |
-| MLS | A KeyPackage lists only non-default types; the default ones "MUST NOT be listed" | [RFC 9420](https://www.rfc-editor.org/rfc/rfc9420) §7.2, read 2026-11-01 |
+| TLS 1.3 | A client advertises the signature algorithms it accepts, in `signature_algorithms` | [RFC 8446](https://www.rfc-editor.org/rfc/rfc8446) §4.2.3, read 2026-12-16 |
+| MLS | A LeafNode's `capabilities` list only non-default types; the default ones "MUST NOT be listed" | [RFC 9420](https://www.rfc-editor.org/rfc/rfc9420) §7.2, read 2026-11-01 and 2026-12-16 |
 
 **Where ours differs:**
 - Declared ahead, as MLS, not on a connection as TLS's `signature_algorithms` (RFC 8446 §4.2.3, read 2026-11-20): a sender and its recipient never connect.
-- Unsigned, where MLS signs its list: §7 says why that suffices.
+- Unsigned, where MLS signs its list: a reader judges a message by the types its own client verifies, never by the list (§14).
 
 ### Post-quantum
 
