@@ -2,6 +2,7 @@ package client_test
 
 import (
 	"bytes"
+	"crypto/mldsa"
 	"errors"
 	"net/http"
 	"os"
@@ -452,5 +453,47 @@ func TestARenewalUnderAHeldCertificateIsSentAgainAsSigned(t *testing.T) {
 	p, err := b.Rekey(t.Context())
 	if err != nil || strconv.FormatUint(p.Serial, 10) != string(raw) || p.Rank != first {
 		t.Fatalf("the renewal again: %+v, %v; want serial %s under certificate %d", p, err, raw, first)
+	}
+}
+
+// The working key a certificate is installed with is the one it certifies: a
+// request whose key file was replaced after the request installs nothing.
+func TestAnInstallKeepsOnlyTheKeyItsCertificateCertifies(t *testing.T) {
+	t.Parallel()
+	e := newWorkEnv(t)
+	b, holder, _ := keptElsewhere(t, e)
+	before := numberOf(t, b)
+	r, err := b.RequestCertificate(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := protocol.MarshalKey(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Written over the request's own file, which keeps its access as made.
+	f, err := os.OpenFile(b.Path("work", "request"), os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p, err := b.InstallCertificate(t.Context(), certify(t, holder, r))
+	if p != nil || err == nil || !strings.Contains(err.Error(), "is not the key its certificate certifies") {
+		t.Fatalf("install with another working key: %v; prekey %+v", err, p)
+	}
+	if got := numberOf(t, b); got != before {
+		t.Errorf("published prekey %d after a refused install, %d before", got, before)
+	}
+	if kept, err := filepath.Glob(b.Path("work", "*[0-9].cert")); err != nil || len(kept) != 1 {
+		t.Errorf("certificates kept after a refused install: %v %v", kept, err)
 	}
 }
