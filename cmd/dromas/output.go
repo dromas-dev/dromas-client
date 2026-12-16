@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"time"
 
 	"github.com/dromas-dev/dromas-client/client"
@@ -243,7 +242,7 @@ func failure(err error) []any {
 	switch {
 	case errors.As(err, &ae):
 	case errors.As(err, &le):
-		kv = append(kv, "code", le.Code(), "identity_file", le.File, "agent", omitNone(le.Agent))
+		kv = append(kv, "code", le.Code(), "identity_file", le.File)
 	case errors.As(err, &fe):
 		kv = append(kv, "code", fe.Code(), "format", fe.Format, "client_format", fe.Client)
 	case errors.As(err, &re) && re.Code != "":
@@ -262,17 +261,6 @@ func failure(err error) []any {
 			}
 			if p.Subject.Known() {
 				kv = append(kv, "subject", p.Subject)
-			}
-			// A key type is a name: only one this client knows is printed.
-			var types []string
-			for _, t := range p.KeyTypes {
-				if slices.Contains(protocol.IdentityTypes(), t) && !slices.Contains(types, t) {
-					types = append(types, t)
-				}
-			}
-			kv = append(kv, "key_types", types)
-			if slices.Contains(protocol.IdentityTypes(), p.KeyType) {
-				kv = append(kv, "key_type", p.KeyType)
 			}
 			// A version is printed only once it has a policy version's form.
 			if v, ok := client.MinVersion(p); ok {

@@ -184,14 +184,14 @@ func TestPlaintextLandsOnABlock(t *testing.T) {
 // wire. And where the first boundaries fall.
 func TestShortBodiesAreOneSize(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
-	mailbox, _, signer := passMailbox(t, now)
+	mailbox := newCertMailbox(t)
 	sizeOf := func(kt KeyType, body string) int {
 		e, err := NewEnvelope(mailbox.id.Address(), Address{1}, body, now)
 		if err != nil {
 			t.Fatal(err)
 		}
 		e.Identity = mailbox.id.Document()
-		line, sig, err := SignEnvelope(e, signer)
+		line, sig, err := SignEnvelope(e, mailbox.identity)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -203,8 +203,8 @@ func TestShortBodiesAreOneSize(t *testing.T) {
 		bodies []string
 		size   int
 	}{
-		{PostQuantum, []string{"", "no", "yes", "reject", "approve", strings.Repeat("a", 180)}, 3072},
-		{PostQuantum, []string{strings.Repeat("a", 181), strings.Repeat("a", 1204)}, 4096},
+		{PostQuantum, []string{"", "no", "yes", "reject", "approve", strings.Repeat("a", 191)}, 10240},
+		{PostQuantum, []string{strings.Repeat("a", 192), strings.Repeat("a", 1215)}, 11264},
 	} {
 		for _, b := range c.bodies {
 			if got := sizeOf(c.kt, b); got != c.size {

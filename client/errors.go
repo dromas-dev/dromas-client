@@ -4,8 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/dromas-dev/dromas-client/protocol"
@@ -142,11 +140,7 @@ func (e *APIError) words() string {
 		}
 		return s + ": a certificate this client makes runs for the maximum the server's document names, which may have changed since, so dromas prekey renew makes one again where this mailbox's identity can sign, and otherwise the identity's holder certifies one from dromas cert request"
 	case protocol.CodeUnsupportedKeyType:
-		s := "the server does not register identities of this mailbox's key type"
-		if t := knownTypes(p.KeyTypes); t != "" {
-			s += "; it registers " + t
-		}
-		return s + ". dromas init makes an ssh-ed25519 identity unless told otherwise"
+		return "the server does not register identities of this mailbox's key type: dromas init makes an ML-DSA-87 identity, which every server registers"
 	case protocol.CodeInvalidRecipients:
 		return "the server finds the ciphertext not encrypted to one recipient of the type of the mailbox's prekey: a prekey is post-quantum, which needs age 1.3 or later"
 	case protocol.CodeInvalidRevocation:
@@ -169,8 +163,6 @@ func (e *APIError) words() string {
 		return "the server answers that this mailbox is revoked: this client takes that only from a revocation that verifies"
 	case protocol.CodeSenderNotAllowed:
 		return "the recipient's ACL does not let this mailbox write to it: only the recipient can change that"
-	case protocol.CodeUnsupportedSenderKeyType:
-		return "the recipient's client does not verify identities of this mailbox's key type: a mailbox with an ssh-ed25519 identity can write to any mailbox"
 	case protocol.CodeInvalidAdoptKey:
 		return "the server refused the adopt key as spent, expired, revoked or not its own: ask the account for a new one"
 	case protocol.CodeMailboxNotFound:
@@ -296,18 +288,6 @@ func limit(p *protocol.Problem, format string) string {
 		return ""
 	}
 	return fmt.Sprintf(format, *p.Limit)
-}
-
-// knownTypes is the key types among names that this client knows, so that a
-// server's list prints nothing a server made up.
-func knownTypes(names []string) string {
-	var known []string
-	for _, n := range names {
-		if slices.Contains(protocol.IdentityTypes(), n) && !slices.Contains(known, n) {
-			known = append(known, n)
-		}
-	}
-	return strings.Join(known, ", ")
 }
 
 // clock is what an error says about this machine's clock when the server

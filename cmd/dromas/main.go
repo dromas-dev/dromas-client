@@ -113,10 +113,6 @@ The README has the rest, including what this client checks and how to test it:
 const readme = "https://github.com/dromas-dev/dromas-client#readme"
 
 func main() {
-	// Run by ssh-add as agent add's askpass program (countedAskpass).
-	if status, ok := countedAskpassMain(); ok {
-		os.Exit(status)
-	}
 	// net/http logs some of what a server sends after its answer through the
 	// standard logger, raw (#297): stderr has only this client's lines.
 	log.SetOutput(io.Discard)
@@ -184,8 +180,7 @@ func (e *cli) mailbox() (*client.Mailbox, error) {
 // command line is known to be one that runs.
 func (e *cli) environment(c *cobra.Command) error {
 	// A record is published from anywhere: it needs a server, and no mailbox.
-	none := c.Name() == "publish" && c.Flags().Changed("record") ||
-		c.Name() == "start" && c.Parent().Name() == "agent"
+	none := c.Name() == "publish" && c.Flags().Changed("record")
 	for name, set := range map[string]*bool{"no-prompt": &e.flags.noPromptSet, "unsafe-inbox-permissions": &e.flags.unsafeInboxSet, "unsafe-state-permissions": &e.flags.unsafeStateSet} {
 		if f := c.Flag(name); f != nil {
 			*set = f.Changed
@@ -201,11 +196,7 @@ func (e *cli) environment(c *cobra.Command) error {
 	e.cfg, e.dir = cfg, cfg.dir
 	e.opt.Base, e.opt.Layout, e.opt.ConfigFile, e.opt.RootCAs = cfg.server, cfg.layout, cfg.file, cfg.rootCAs
 	e.opt.Policy, e.opt.PrekeyLifetime, e.opt.CertificateLifetime = cfg.policy, cfg.lifetime, cfg.certLifetime
-	e.opt.Agent, e.opt.Passphrase = cfg.agent, e.passphrase
-	e.opt.AddToAgent, e.opt.AgentLifetime = cfg.addKeys, cfg.agentLife
-	e.opt.NotAdded = func(err error) {
-		_ = e.out(line("agent_not_added", "socket", cfg.agent, "detail", err.Error()))
-	}
+	e.opt.Passphrase = e.passphrase
 	e.opt.UnsafeInboxPermissions, e.opt.UnsafeStatePermissions = cfg.unsafeInbox, cfg.unsafeState
 	// A passphrase given once serves the whole process: recv --wait or --follow
 	// renews with it for as long as it runs.

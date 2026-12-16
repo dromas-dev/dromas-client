@@ -33,7 +33,6 @@ import (
 	"github.com/dromas-dev/dromas-client/protocol"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
-	"golang.org/x/crypto/ssh"
 )
 
 // do runs one command line: the command's words, then its arguments. What it
@@ -191,8 +190,8 @@ func TestReport(t *testing.T) {
 			`{"type":"error","status":429,"code":"rate_limited","quota_value":500,"quota_id":"sends","subject":"mailbox","retry_after":30,"detail":"sending: ERROR 429 rate_limited: `},
 		{&client.APIError{Status: 429, RetryAfter: 30 * time.Second, Problem: protocol.Problem{Code: protocol.CodeRateLimited, Status: 429, QuotaID: injected, Subject: injected}},
 			`{"type":"error","status":429,"code":"rate_limited","retry_after":30,"detail":"sending: ERROR 429 rate_limited: the server takes no more calls of this kind for now; `},
-		{&client.APIError{Status: 400, Problem: protocol.Problem{Code: protocol.CodeUnsupportedKeyType, Status: 400, KeyTypes: []string{protocol.IdentityEd25519, injected, protocol.IdentityEd25519}, KeyType: injected}},
-			`{"type":"error","status":400,"code":"unsupported_key_type","key_types":["ssh-ed25519"],"detail":"sending: ERROR 400 unsupported_key_type: `},
+		{&client.APIError{Status: 400, Problem: protocol.Problem{Code: protocol.CodeUnsupportedKeyType, Status: 400, Detail: injected}},
+			`{"type":"error","status":400,"code":"unsupported_key_type","detail":"sending: ERROR 400 unsupported_key_type: `},
 		{&client.APIError{Status: 418, Problem: protocol.Problem{Code: injected, Status: 418, Limit: &limit}},
 			`{"type":"error","status":418,"detail":"sending: ERROR 418: an answer this client does not know"}`},
 	} {
@@ -274,11 +273,11 @@ func TestRecvPrintsTheCheckedLine(t *testing.T) {
 		env := &protocol.Envelope{From: from.Address(), To: b.Address(), SentAt: time.Now().UTC().Truncate(time.Second), MsgID: msgID,
 			Identity: from.Identity().Document(), Body: []byte(`"` + body + `"`)}
 		// The identity signs, as init leaves a mailbox.
-		signer, err := ssh.ParsePrivateKey(must(t, filepath.Join(from.Dir(), "identity")))
+		key, err := protocol.ParseKey(must(t, filepath.Join(from.Dir(), "identity")))
 		if err != nil {
 			t.Fatal(err)
 		}
-		line, sig, err := protocol.SignEnvelope(env, signer)
+		line, sig, err := forge.SignEnvelope(forge.Signer{Key: key}, env)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1956,9 +1955,8 @@ func TestHelpIsReadAsAnyFlag(t *testing.T) {
 		t.Errorf("addr --help --help=false: %v %q, want the mailbox's line", err, out.String())
 	}
 	out.Reset()
-	var u *usageError
-	if err := do(ctx, "init", []string{"--identity-type", "--help"}, nil, &out, io.Discard); !errors.As(err, &u) || !strings.Contains(err.Error(), `"--help" is not one`) {
-		t.Errorf("init --identity-type --help: %v %q, want --help taken as the type", err, out.String())
+	if err := do(ctx, "addr", []string{"--prekey-lifetime", "--help"}, nil, &out, io.Discard); err == nil || !strings.Contains(err.Error(), "--help") || strings.Contains(out.String(), "usage:") {
+		t.Errorf("addr --prekey-lifetime --help: %v %q, want --help taken as the lifetime", err, out.String())
 	}
 }
 
@@ -2312,7 +2310,7 @@ func TestCertPublishRevokedKeepsTheRevocationItMeets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := ssh.ParsePrivateKey(key)
+	id, err := protocol.ParseKey(key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2825,7 +2823,7 @@ func TestCertPublishRevokedBelowTheServersSaysTheHigherOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := ssh.ParsePrivateKey(key)
+	id, err := protocol.ParseKey(key)
 	if err != nil {
 		t.Fatal(err)
 	}

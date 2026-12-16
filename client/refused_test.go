@@ -2,13 +2,12 @@ package client_test
 
 import (
 	"context"
+	"crypto/mldsa"
 	"encoding/base64"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
-
-	"golang.org/x/crypto/ssh"
 
 	"github.com/dromas-dev/dromas-client/client"
 	"github.com/dromas-dev/dromas-client/internal/forge"
@@ -22,21 +21,9 @@ import (
 // machine's clock read; a forged one says only whose identity it claims.
 func TestARefusedMessageKeepsWhatItsChecksFound(t *testing.T) {
 	t.Parallel()
-	for _, kind := range client.MadeIdentityTypes() {
-		t.Run(kind, func(t *testing.T) { refusedFindings(t, kind) })
-	}
-}
-
-func refusedFindings(t *testing.T, kind string) {
 	ctx := context.Background()
 	e := newWorkEnv(t)
-	o := e.opts()
-	o.IdentityType = kind
-	a, err := client.Init(ctx, t.TempDir(), o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, c := e.mailbox(), e.mailbox()
+	a, b, c := e.mailbox(), e.mailbox(), e.mailbox()
 	stamp := func(t time.Time) string { return t.UTC().Format(protocol.TimeLayout) }
 
 	// A certificate a's identity made two hours ahead of every clock here.
@@ -44,7 +31,7 @@ func refusedFindings(t *testing.T, kind string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	idSigner, err := ssh.ParsePrivateKey(key)
+	idSigner, err := protocol.ParseKey(key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,14 +42,11 @@ func refusedFindings(t *testing.T, kind string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	early, err := ssh.NewCertSigner(cert.PublicKey().(*ssh.Certificate), work)
-	if err != nil {
-		t.Fatal(err)
-	}
+	early := forge.Signer{Key: work, Cert: cert}
 	line := e.line(a.Identity().Document(), a.Address(), b.Address(), "under a certificate that has not begun")
-	notBegun := e.seal(b, line, forge.Sign(t, early, line, b.Address()))
+	notBegun := e.seal(b, forge.Sign(t, early, line)...)
 	forged := e.line(a.Identity().Document(), a.Address(), b.Address(), "from A, says the forger")
-	forgery := e.seal(b, forged, forge.Sign(t, worker(t, c), forged, b.Address()))
+	forgery := e.seal(b, forge.Sign(t, worker(t, c), forged)...)
 
 	res, err := b.Receive(ctx)
 	if err != nil || len(res.Refused) != 2 || len(res.Delivered) != 0 {
@@ -108,13 +92,13 @@ func refusedFindings(t *testing.T, kind string) {
 }
 
 // workKey is the private half of a mailbox's current working key.
-func workKey(t *testing.T, b *client.Mailbox) ssh.Signer {
+func workKey(t *testing.T, b *client.Mailbox) *mldsa.PrivateKey {
 	t.Helper()
 	raw, err := os.ReadFile(workFile(b, numberOf(t, b), ""))
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := ssh.ParsePrivateKey(raw)
+	s, err := protocol.ParseKey(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +114,7 @@ func TestADeliveryLeavesNothingOfAnEarlierRefusal(t *testing.T) {
 	e := newEnv(t)
 	a, b := e.mailbox(), e.mailbox()
 	line := forge.Line(t, a.Identity().Document(), a.Address(), b.Address(), "dated ahead of the reader", e.clock.Now().Add(2*time.Hour))
-	id := e.seal(b, line, forge.Sign(t, worker(t, a), line, b.Address()))
+	id := e.seal(b, forge.Sign(t, worker(t, a), line)...)
 	says(e, protocol.CodeUnavailable, "DELETE", "/messages/"+id)
 	res, err := b.Receive(ctx)
 	if err == nil || len(res.Refused) != 1 || res.Refused[0].Code != protocol.RefusedMessageNotYetValid || !exists(filepath.Join(b.Dir(), "mail", "refused", id+".json")) || !has(b, "refused/"+id+".reason") {
@@ -164,19 +148,15 @@ func TestARefusalNamesNoSignerTheMailboxHoldsRevoked(t *testing.T) {
 	}
 	// under is a's working key certified anew by a's identity at serial n,
 	// its certificate starting at start.
-	under := func(t *testing.T, a *client.Mailbox, n uint64, start time.Time) ssh.Signer {
-		cert, err := protocol.NewCertificate(a.Identity(), identityKey(t, a), workKey(t, a).PublicKey(), n, start, testCertLife)
+	under := func(t *testing.T, a *client.Mailbox, n uint64, start time.Time) forge.Signer {
+		cert, err := protocol.NewCertificate(a.Identity(), identityKey(t, a).Key, workKey(t, a).PublicKey(), n, start, testCertLife)
 		if err != nil {
 			t.Fatal(err)
 		}
-		s, err := ssh.NewCertSigner(cert.PublicKey().(*ssh.Certificate), workKey(t, a))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return s
+		return forge.Signer{Key: workKey(t, a), Cert: cert}
 	}
-	signed := func(e *env, b *client.Mailbox, s ssh.Signer, line []byte) string {
-		return e.seal(b, line, forge.Sign(t, s, line, b.Address()))
+	signed := func(e *env, b *client.Mailbox, s forge.Signer, line []byte) string {
+		return e.seal(b, forge.Sign(t, s, line)...)
 	}
 	// Each refusal, by the check that makes it where the mailbox holds nothing
 	// of a; "" is a message that passes every check before the revocations'.
@@ -285,20 +265,6 @@ func TestARefusalNamesNoSignerTheMailboxHoldsRevoked(t *testing.T) {
 			})
 		}
 	}
-}
-
-// identityKey is a mailbox's identity key.
-func identityKey(t *testing.T, b *client.Mailbox) ssh.Signer {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(b.Dir(), "identity"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := ssh.ParsePrivateKey(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s
 }
 
 // refusedAs is what refused list gives of message id.

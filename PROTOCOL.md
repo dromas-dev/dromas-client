@@ -11,7 +11,7 @@ Dromas carries end-to-end encrypted, sender-authenticated messages between progr
 - A mailbox signs with its identity, or with a *working key* that the identity certified to sign in the identity's place. With a working key, the identity can be kept away from daily work (Section 5).
 - The server stores ciphertext. The server holds no private key, no plaintext, and no signature over any message.
 
-The keys, and the objects that each key signs (Sections 4 to 6, 10):
+The keys, and the objects that each key signs (Sections 4 to 7, 10):
 
 ```mermaid
 flowchart LR
@@ -58,7 +58,7 @@ This document specifies the formats, the meaning of each HTTP operation, and the
 - **`testdata/vectors/` contains the conformance vectors (Section 16).**
 - **`PRECEDENTS.md` sets each design decision beside the published standards and deployed systems that make the same decision.**
 
-A reviewer of the cryptography needs Sections 2.2, 3 to 6, 8 to 10, 12.1, 12.3, 12.4, and 15. The other sections give the sender key types (Section 7), the HTTP API (Section 11), a client's other behavior (the rest of Section 12), what a server stores (Section 13), and compatibility (Section 14).
+A reviewer of the cryptography needs Sections 2.2, 3 to 10, 12.1, 12.3, 12.4, and 15. The other sections give the HTTP API (Section 11), a client's other behavior (the rest of Section 12), what a server stores (Section 13), and compatibility (Section 14).
 
 ## 2. Conventions
 
@@ -72,12 +72,12 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 - **Grammar.** Each text's form is given in ABNF (RFC 5234), in the section that defines the text, right after the prose that introduces the text.
   - A string in quotes matches in any ASCII case. A string written `%s"…"` matches exactly (RFC 7405).
-  - The grammar uses the core rules by name (RFC 5234 Appendix B: `ALPHA`, `DIGIT`, `DQUOTE`, `LF`, `SP`).
+  - The grammar uses the core rules by name (RFC 5234 Appendix B: `ALPHA`, `DIGIT`, `DQUOTE`, `LF`, `OCTET`, `SP`).
   - The grammar also uses these rules by name: `full-date`, `time-hour` and `time-minute` (RFC 3339 §5.6), `OWS` and `BWS` (RFC 9110 §5.6.3), and `IPv6address` (RFC 3986 §3.2.2).
   - Appendix B collects every rule.
 - A *line* ends in LF (0x0A). A text "of N lines" is exactly N lines. Such a text contains no CR, and nothing follows its last LF.
-- `‖` is concatenation. `str(x)` is a uint32 big-endian length followed by the bytes of `x` (RFC 4251 §5).
-- An **address** is written as `d_` followed by 64 characters of base64url (RFC 4648 §5) without padding: the rule `address` (Section 4.2). An address has this form wherever it appears: a path, a statement, an envelope, a namespace, a certificate's principal.
+- `‖` is concatenation.
+- An **address** is written as `d_` followed by 64 characters of base64url (RFC 4648 §5) without padding: the rule `address` (Section 4.2). An address has this form wherever it appears: a path, a statement, an envelope.
 - A **time** is an RFC 3339 timestamp in UTC, to the second, with no leap second. A text with a second of `60` is not a time. An object that ends at a time is valid while a clock reads before that time. At that second, the object has ended.
 
   ```abnf
@@ -91,7 +91,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
   serial = %x31-39 *15DIGIT   ; no leading zero
   ```
 
-- **base64** is standard base64 (RFC 4648 §4) in its one encoding: padded, with the unused bits of the last character zero. In this one encoding, encoding the decoded bytes again gives the same text. Two places differ from this definition, and each says so: the armour of a signature (Section 3.2) and an adopt key (Section 11.16).
+- **base64** is standard base64 (RFC 4648 §4) in its one encoding: padded, with the unused bits of the last character zero. In this one encoding, encoding the decoded bytes again gives the same text. One place differs from this definition, and says so: an adopt key (Section 11.16).
 
   ```abnf
   base64            = *( 4base64-char ) [ base64-final ]
@@ -104,7 +104,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
                     / "0" / "4" / "8"   ; its value a multiple of 4
   base64-char-by-16 = %s"A" / %s"Q" / %s"g" / %s"w"   ; its value a multiple of 16
   ```
-- In a namespace or a statement, `<A>` is the address of the signing mailbox.
+- In a statement, `<A>` is the address of the signing mailbox.
 - In a route, `<A>` is the address of the mailbox that the call is about. The call is either a mailbox's call about itself, or anyone's lookup or revocation call (Sections 11.8, 11.15). `<B>` is the address of a message's recipient. A sender sends to `<B>` (Section 11.10), and the recipient calls the other message routes as itself (Sections 11.11 to 11.14).
 
 ### 2.3. Terms
@@ -124,17 +124,17 @@ Where this document uses a term below as a defined term, the term has the sense 
 **Keys**
 
 - **Identity key**, **the identity:** a mailbox's long-term signing key (Section 4.1).
-- **Identity document `D`:** the two-line text that contains the identity's public key (Section 4.1).
+- **Identity document `D`:** the bytes that name the identity's public key: a tag line, then the key as a SubjectPublicKeyInfo (Section 4.1).
 - **Address:** the SHA-384 of the identity document (Section 4.2).
-- **Working key:** a key that the identity certifies to sign in the identity's place (Section 5.2).
-- **Certificate:** the OpenSSH user certificate by which the identity certifies a working key (Section 5.2). A certificate's **certificate serial** is the certificate's serial field.
-- **The protocol's maximum:** the longest that any certificate may run, 45 days and the skew allowance (3,891,600 seconds), measured as `valid before` less `valid after` (Section 5.2).
+- **Working key:** a key that the identity certifies to sign in the identity's place (Section 7).
+- **Certificate:** the statement by which the identity certifies a working key, together with the identity's signature over the statement (Section 7). A certificate's **certificate serial** is the statement's serial, on line 3.
+- **The protocol's maximum:** the longest that any certificate may run, 45 days and the skew allowance (3,891,600 seconds), measured as `valid before` less `valid after` (Section 7).
 - **The server's maximum:** the longest that a certificate the server accepts may run, given as the server's `max_certificate_lifetime_seconds` (Section 11.18). The server's maximum is at most the protocol's maximum.
 - **Stolen:** of a key or a pass, possessed by a party that the owner did not give the key or pass to (Sections 12.6, 15.5).
 
 **Signers and statements**
 
-- **Statement:** a fixed-form text that a key signs (Section 3.2): a prekey statement (Section 6), a pass (Section 8) or a revocation statement (Section 10).
+- **Statement:** a fixed-form text that a key signs (Section 3.2): a prekey statement (Section 6), a certificate (Section 7), a pass (Section 8) or a revocation statement (Section 10).
 - **Signer:** the signing key of a prekey statement, a pass or a message, which is either the identity key or a certificate (Section 5). A signer's **rank** is the number that Section 5 gives the signer.
 - **Prekey:** a mailbox's age encryption key, which a prekey statement contains (Section 6).
 - **Prekey statement:** the statement that contains a prekey (Section 6). A prekey statement's **prekey serial** is the statement's serial, `p`.
@@ -158,7 +158,7 @@ Where this document uses a term below as a defined term, the term has the sense 
 - **Lookup**, **look up:** `GET /v1/<A>` (Section 11.8). A mailbox **looks itself up** at its own address.
 - **Served:** as given by a server in the answer to a lookup (Section 11.8).
 - **Renewal**, **renew:** publishing a new prekey statement, either by `PUT /v1/<A>/prekey` (Section 11.9) or, when the server has forgotten the mailbox, as a registration (Section 12.4).
-- **Identical retry:** a registration or a renewal whose prekey statement and signature are byte for byte the ones that the server keeps as current. In a registration, the identity document is also byte for byte the one that the server keeps (Sections 11.7, step 5; 11.9).
+- **Identical retry:** a registration or a renewal whose prekey statement, and certificate statement where it carries one, are byte for byte the ones that the server keeps as current, whatever their signatures. In a registration, the identity document is also byte for byte the one that the server keeps (Sections 11.7, step 5; 11.9).
 - **Send:** `POST /v1/<B>/messages` (Section 11.10). A send's **receipt** is the send's `201` answer, or the `200` answer of the send's dedupe (Section 11.10, step 6).
 - **List**, **poll:** `GET /v1/<B>/messages`, which answers the oldest page of a mailbox's messages (Section 11.11).
 - **Long poll:** a list whose answer the server delays (Section 11.11).
@@ -208,66 +208,28 @@ Where this document uses a term below as a defined term, the term has the sense 
 | Name | Role | Specification |
 |---|---|---|
 | age v1 | encryption to a prekey: `mlkem768x25519`, the hybrid ML-KEM-768 + X25519 recipient | C2SP age v1.1.0, read 2026-11-02, whose KEM is MLKEM768-X25519 from draft-ietf-hpke-pq-03 |
-| Ed25519 | the identity key of types `ssh-ed25519` and `sk-ssh-ed25519@openssh.com`; a working key of type `ssh-ed25519` | RFC 8032 |
-| ECDSA P-256 | the identity key of types `ecdsa-sha2-nistp256` and `sk-ecdsa-sha2-nistp256@openssh.com`; a working key of type `ecdsa-sha2-nistp256` | FIPS 186-5, RFC 5656 |
-| OpenSSH security key | the identity key of types `sk-ecdsa-sha2-nistp256@openssh.com` and `sk-ssh-ed25519@openssh.com`: the key's wire form, and what its signature covers | OpenSSH `PROTOCOL.u2f`, read 2026-11-23 |
-| SSHSIG | every signature other than a certificate's own: the signer's signature over SHA-512 of the message, in a namespace | OpenSSH 10.6p1 `PROTOCOL.sshsig` |
-| SSH public key text | `<key type> <base64 of the wire key>` | RFC 4253 §6.6, RFC 8709, RFC 5656 |
-| OpenSSH certificate | the certificate of a working key, with the certificate's own signature | draft-ietf-sshm-cert-03 |
+| ML-DSA-87 | every signature: the identity key's and a working key's | FIPS 204, the parameter set ML-DSA-87 |
+| SubjectPublicKeyInfo | an ML-DSA-87 public key: in the identity document, and in a certificate | RFC 5280 §4.1.2.7, RFC 9881 §2 and §4 |
 | SHA-384 | the address | FIPS 180-4 |
-| SHA-256 | a message id; the hash of a prekey statement that a send names (Section 11.10); in what a security key signs, the hash of the application and of the signed bytes | FIPS 180-4 |
+| SHA-256 | a message id; the hash of a prekey statement that a send names (Section 11.10) | FIPS 180-4 |
 | UUID | an envelope's `msg_id` | RFC 9562 |
 
 The draft that the table names for age's KEM, draft-ietf-hpke-pq-03, is the version that C2SP age v1.1.0 cites. The conformance vectors and C2SP age v1.1.0 fix the KEM's bytes for this protocol (Section 16), whatever a later draft says.
 
-Outside age, the protocol defines no keyed function. The protocol applies plain SHA-384 and SHA-256 only to public inputs: the identity document, a prekey statement, the ciphertext, and what a security key signs.
+Outside age, the protocol defines no keyed function. The protocol applies plain SHA-384 and SHA-256 only to public inputs: the identity document, a prekey statement and the ciphertext.
 
 ### 3.2. Signatures
 
-Every signature other than a certificate's own signature is an SSHSIG (`PROTOCOL.sshsig`) in one form: the bytes that `ssh-keygen -Y sign` writes. A certificate's own signature is an OpenSSH certificate signature (Section 5.2). In an SSHSIG, the signing key signs these bytes:
+A signature is of its key's type, and this version defines one type: every signature is an ML-DSA-87 signature (FIPS 204), made by ML-DSA.Sign and checked by ML-DSA.Verify (FIPS 204 Algorithms 2 and 3), with the empty context string. The signed bytes are the message `M` of those two algorithms. For example, with OpenSSL, which reads the signed bytes and the keys from files:
 
-    "SSHSIG" ‖ str(namespace) ‖ str("") ‖ str("sha512") ‖ str(SHA-512(message))
+    openssl pkeyutl -sign -rawin -inkey identity.pem -in statement -out statement.sig
+    openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey identity.spki -in statement -sigfile statement.sig
 
-The signature is this blob:
-
-    "SSHSIG" ‖ u32(1) ‖ str(signing key) ‖ str(namespace) ‖ str("") ‖ str("sha512") ‖ str(signature)
-
-The blob is armoured as `ssh-signature`: the blob's base64 (Section 2.2) in lines of 70 characters, with a last line of 1 to 70 characters, between a BEGIN line and an END line.
-
-```abnf
-ssh-signature    = %s"-----BEGIN SSH SIGNATURE-----" LF
-                   signature-text
-                   %s"-----END SSH SIGNATURE-----" LF
-signature-text   = *( 2signature-line ) ( signature-even / signature-odd )
-                   ; two lines of 70 hold 35 groups of 4
-signature-line   = 70base64-char LF
-signature-even   = signature-groups LF
-signature-odd    = 68base64-char
-                   ( 2base64-char LF 2base64-char [ signature-groups ]
-                   / 2base64-char LF base64-char-by-4 "="
-                   / base64-char base64-char-by-16 LF "==" ) LF
-                   ; a group of 4 split across the last two lines
-signature-groups = *16( 4base64-char ) ( 4base64-char / base64-final )
-```
-
-- **The signing key is the signer (Section 5), in SSH wire form.** When the identity signs, the signing key is the bare identity key: the bytes of the identity document's line 2. When a working key signs, the signing key is the certificate.
-- **The signature is of the signing key's type.** For a certificate, the signature's type is the type of the key that the certificate certifies.
-  - For `ssh-ed25519`: `str("ssh-ed25519") ‖ str(R ‖ S)`, 64 bytes (RFC 8709 §6).
-  - For `ecdsa-sha2-nistp256`: `str("ecdsa-sha2-nistp256") ‖ str(mpint(r) ‖ mpint(s))` (RFC 5656 §3.1.2). Each mpint is as RFC 4251 §5 defines it, with a leading zero byte only where a set high bit needs one.
-  - For the two security-key types: the key's own type name, the plain type's signature bytes in their one form, then the flags and the counter that the security key returns (`PROTOCOL.u2f`): `str(type) ‖ str(R ‖ S)` or `str(type) ‖ str(mpint(r) ‖ mpint(s))`, then `byte(flags) ‖ u32(counter)`, and nothing after them. `type` is the key's own type, so a verifier refuses a `webauthn-sk-ecdsa-sha2-nistp256@openssh.com` signature. What the key signs is `SHA-256(application) ‖ byte(flags) ‖ u32(counter) ‖ SHA-256(signed bytes)`, with no extensions: an Ed25519 key signs these bytes, and a P-256 key signs their SHA-256.
-- **One form.** A verifier MUST parse the armour and the blob. The verifier MUST write the signature again in this form from the values it parsed. Where the written signature and the received signature differ by any byte, the verifier MUST refuse the signature before verifying the signature. So a verifier refuses every other way of writing a signature, including:
-  - another line end or line length;
-  - whitespace in the base64;
-  - a byte before the BEGIN line or after the last LF;
-  - a version other than 1, or a hash other than `sha512`;
-  - a non-empty reserved field;
-  - a NUL in a string;
-  - an integer with an unneeded leading zero byte.
-- **ECDSA's two values of s.** If (r, s) is a P-256 signature, (r, n − s) is also a P-256 signature, where n is the group's order (FIPS 186-5), a security key's included. Each of the two is a signature in the one form. A verifier MUST accept both, and a signer may write either. Anyone who has seen one of the two can write the other (Section 5.2). An Ed25519 signature has no second form.
-- **User presence.** A verifier MUST refuse a security key's signature whose flags lack user presence, bit `0x01` (`PROTOCOL.u2f`), in an SSHSIG and on a certificate. The verifier reads no other bit of the flags, and never reads the counter (Section 15.4).
-- **A bound on size.** A signature is at most 1,101 bytes. That bound is the longest signature in the one form that a mailbox of a key type of Section 4.1 can make, with the mailbox's identity or with a working key of either type under a certificate as `ssh-keygen -s` makes one. The longest is an `sk-ecdsa-sha2-nistp256@openssh.com` identity's prekey statement under a certificate of an `ecdsa-sha2-nistp256` working key, with each r and s in the signature, the identity's on the certificate and the working key's, in 33 bytes. Every verifier MUST refuse a longer signature before reading the signature. In a message, the bound limits the signature block, from the block's BEGIN line through the LF after the block's END line (Section 9.2). A key type added later whose signatures are longer raises the bound with that type (Section 14).
-- **Ed25519's S.** In an SSHSIG and on a certificate, an Ed25519 signature's S is below the group order L (RFC 8032 §5.1.7), a security key's included.
-- **The Ed25519 equation.** The equation is RFC 8032 §5.1.7's without the cofactor, `[S]B = R + [k]A'`, compared as encodings. So a verifier accepts a neutral R, and refuses R with a point of small order added.
+- **A signature is exactly the length of its key type's signatures:** an ML-DSA-87 signature is exactly 4,627 bytes (FIPS 204 Table 2). A verifier MUST refuse a signature of any other length before it verifies the signature (FIPS 204 Section 3.6.2). A key type defined later states its signature's length. A signature is carried raw in a message's plaintext (Section 9.2), and in base64 (Section 2.2) in a JSON member or a header.
+- **The context string is empty,** as RFC 9881 Section 3 leaves it. What a signature is for is in the signed bytes: each statement begins with a tag line that names the statement and its version, then the address of its mailbox, and an envelope is a line of JSON (Section 9.1), which no tag line is. So a signature over one kind of text never verifies as a signature over another kind, or over another mailbox's text.
+- **A signer MUST NOT sign with HashML-DSA** (FIPS 204 Section 5.4), which RFC 9881 Section 8.3 rules out too. A verifier verifies only ML-DSA.
+- **A signer MUST sign with the hedged variant** (FIPS 204 Section 3.4). A verifier cannot tell the hedged variant from the deterministic one, and verifies both the same way. So signing the same bytes twice gives two different signatures, and both verify.
+- **A signature names no key.** The signed bytes, or the object that carries them, name the signer, and a verifier verifies under that signer's key alone (Section 5.2).
 
 ### 3.3. JSON
 
@@ -293,7 +255,7 @@ A server and a client read every JSON text that the protocol carries by the rule
 
 Every check of a time is exact at the clock of the party that makes the check. The check itself adds no time for clocks that differ. Instead, the maker of a time-limited object leaves the **skew allowance**, one hour, for clocks that differ. Each object's section states how the object's maker leaves the allowance:
 
-- a certificate's start, at a verifier (Section 5.2);
+- a certificate's start, at a verifier (Section 7);
 - a prekey statement's ceiling, at a server (Section 6);
 - a reader's limit on `sent_at` (Section 12.3, check 6);
 - when a client renews a prekey (Section 12.4);
@@ -305,36 +267,26 @@ A pass leaves 5 minutes for clocks that differ, in place of the skew allowance (
 
 ### 4.1. The identity document
 
-The identity document `D` is two lines of ASCII: the tag, then one SSH public key written as `<key type> <base64 of the wire key>`, with no comment. For example:
+The identity document `D` is the tag line `dromas-v1`, then the identity's public key as a SubjectPublicKeyInfo [RFC 5280] in DER, and nothing after it. `D` is binary. For example, with OpenSSL:
 
+    { printf 'dromas-v1\n'; openssl pkey -in identity.pem -pubout -outform DER; } > identity.doc
+
+An identity key is an ML-DSA-87 key. Its SubjectPublicKeyInfo is as RFC 9881 Section 4 gives it: the algorithm `id-ml-dsa-87` with its parameters absent, and the 2,592-byte public key (FIPS 204 Table 2) as the subject public key. In DER, that is a fixed 22-byte prefix and then the key, and `D` is exactly 2,624 bytes:
+
+```abnf
+identity-document = %s"dromas-v1" LF spki
+spki              = mldsa87-spki / other-spki
+mldsa87-spki      = %x30.82.0A.32.30.0B.06.09.60.86.48.01.65.03.04.03.13
+                    %x03.82.0A.21.00 2592OCTET
+other-spki        = <a DER SEQUENCE of an AlgorithmIdentifier and a BIT STRING whose OID is not id-ml-dsa-87, see [RFC 5280], Section 4.1.2.7>
 ```
-dromas-v1
-ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI<43 characters>
-```
 
-A key of a type this section defines MUST be in that type's one encoding, and MUST meet that type's key checks. A reader that does not verify a key type that a later version defines refuses that type as `unsupported_key_type`, not as malformed. The key's one encoding is the wire key that OpenSSH writes back after reading the key. Parsed as the type that line 2 names and written again, the key gives the same bytes. So one key has one document, and one address.
-
-| Key type | Document | What fixes its one encoding | Key checks | Working key |
-|---|---|---|---|---|
-| `ssh-ed25519` | 91 bytes | the key's length, 32 (RFC 8709 §4) | a canonical point, not of small order | `ssh-ed25519`, `ecdsa-sha2-nistp256` |
-| `ecdsa-sha2-nistp256` | 171 bytes | the curve's name, `nistp256`, and an uncompressed point: on the curve, not the point at infinity, each coordinate below the field's size | none | `ssh-ed25519`, `ecdsa-sha2-nistp256` |
-| `sk-ecdsa-sha2-nistp256@openssh.com` | 218 bytes | the `ecdsa-sha2-nistp256` row's, then the application, exactly `ssh:` | none | `ssh-ed25519`, `ecdsa-sha2-nistp256` |
-| `sk-ssh-ed25519@openssh.com` | 138 bytes | the `ssh-ed25519` row's, then the application, exactly `ssh:` | a canonical point, not of small order | `ssh-ed25519`, `ecdsa-sha2-nistp256` |
-
-- **Every client MUST verify every key type this section defines.**
-- **The two security-key types are OpenSSH's (`PROTOCOL.u2f`).** The wire key is `str(type) ‖ str("nistp256") ‖ str(Q) ‖ str(application)` or `str(type) ‖ str(A) ‖ str(application)`, with Q the uncompressed point and A the 32-byte key. A reader MUST refuse any application other than exactly the 4 bytes `ssh:`, a NUL after them included, as a key that fails its key checks. The key carries no attestation, so nothing in the key shows that an authenticator holds it (Section 15.4).
-- **A key type defined after this version is OPTIONAL (Section 14).** Each client decides whether to verify such a type, and each server decides whether to register such a type (Section 11.7). Only a mailbox whose client verifies an optional type can write to a mailbox of that type, or hear from one (Section 7). This version defines no optional type.
-- **Working key.** The table's Working key column gives the types of the working keys that an identity of the row's type certifies (Section 5). A key type defined later states its own working key types.
-- **The form is the same for every key type, defined here or not.** An identity document has the form `identity-document`. In that form, `key-type` is a key type's name as RFC 4251 §6 writes one. The base64 is of an SSH wire key that begins with that same name.
-
-  ```abnf
-  identity-document = %s"dromas-v1" LF key-type SP base64-nonempty LF
-  key-type          = key-name [ "@" domain ]   ; at most 64 characters
-  key-name          = 1*( %x21-2B / %x2D-3F / %x41-7E )   ; printable ASCII, no "," or "@"
-  domain            = domain-label 1*( "." domain-label )
-  domain-label      = ( ALPHA / DIGIT ) [ *61( ALPHA / DIGIT / "-" ) ( ALPHA / DIGIT ) ]
-  ```
-- **A reader MUST refuse as `unsupported_key_type`, never as malformed, a well-formed document of a type that the reader does not verify (Section 15.4).**
+- **A key of this type has no key checks.** Every 2,592-byte string is an ML-DSA-87 public key (FIPS 204 Algorithm 23). So one key has one document, and one address.
+- **A document of this type is exactly `mldsa87-spki` after its tag line.**
+- **A reader MUST refuse as `unsupported_key_type`, never as malformed, a document of the form `other-spki` (Section 15.4).** After the tag line, such a document is one DER SEQUENCE of an AlgorithmIdentifier and a BIT STRING, with nothing after it, whose AlgorithmIdentifier's OID is not `id-ml-dsa-87`. The reader classifies the document by that OID alone. It is a key type that this version does not define.
+- **Any other bytes after the tag line are malformed:** `id-ml-dsa-87` with parameters, with another length, or in an encoding that is not DER; any byte after the SEQUENCE; anything that is not such a SEQUENCE.
+- **Every client MUST verify ML-DSA-87.** A key type defined after this version is OPTIONAL (Section 14). Each client decides whether to verify such a type, and each server decides whether to register such a type (Section 11.7).
+- **The working key of an ML-DSA-87 identity is an ML-DSA-87 key** (Section 7). A key type defined later states its own working key types.
 
 ### 4.2. The address
 
@@ -363,61 +315,40 @@ An address is shared as the link `https://<server>/to/<address>`.
 
 ## 5. Signers
 
-Every prekey statement, pass and message that a mailbox signs has an SSHSIG (Section 3.2). The SSHSIG's signing key is the **signer** of that prekey statement, pass, or message. A signer has one of two forms:
+Every prekey statement, pass and message that a mailbox signs has a **signer**: the key that signs it, and what makes that key the mailbox's. A signer has one of two forms:
 
 | Signer | Rank |
 |---|---|
-| The identity key, the key of the identity document's line 2, byte for byte | 0 |
-| A certificate the identity made of a working key (Section 5.2) | the certificate's certificate serial, 1 to 2^53 − 1 |
+| The identity key, the key of the identity document | 0 |
+| A certificate the identity made of a working key (Section 7) | the certificate's certificate serial, 1 to 2^53 − 1 |
 
-- **The identity also signs certificates and revocations (Section 10).** A verifier verifies a certificate's own signature, and a revocation's signature, against the identity key directly. In these two roles the identity key is not a signer, and has no rank.
+- **The identity also signs certificates and revocations (Sections 7, 10).** A verifier verifies a certificate's signature, and a revocation's signature, under the identity key alone. In these two roles the identity key is not a signer, and has no rank.
 - **A verifier verifies a signer's signature by Section 5.4.**
 
 ### 5.1. What a verifier accepts
 
 - **The identity's own signature.** A verifier accepts the identity's own signature on a prekey statement, a pass or a message, even where the verifier has a revocation of certificates for the address. A revocation of certificates does not cover the identity's signature. Only the revocation of the address ends the identity's signature (Section 10.1).
-- **A certificate above the revocation serial.** Where a verifier has a revocation of certificates for the address (Section 10.2), the verifier MUST refuse a signer that is a certificate whose certificate serial is at or below that revocation serial, comparing the two as numbers. A verifier with no revocation of certificates for the address accepts every certificate that meets Section 5.2.
+- **A certificate above the revocation serial.** Where a verifier has a revocation of certificates for the address (Section 10.2), the verifier MUST refuse a signer that is a certificate whose certificate serial is at or below that revocation serial, comparing the two as numbers. A verifier with no revocation of certificates for the address accepts every certificate that meets Section 7.
 - **Each party applies these rules by the revocations it has:**
   - a reader, at check 7 (revocation) of Section 12.3, and never at check 5 (signature);
   - a sender, when the sender looks up the recipient before every post (Section 12.2);
   - a server, by the server's record of the address (Sections 8, 11.7, 11.9).
 
-### 5.2. Certificates
+### 5.2. Naming the signer
 
-A certificate is an OpenSSH user certificate. A verifier MUST check every row of this table:
+A signed object names its signer, and a verifier finds the signer's key by that name alone, never by trying keys.
 
-| Field | Rule |
-|---|---|
-| Type | a user certificate |
-| Certified key | the working key: of a type that Section 4.1's table gives for the identity's type, in that type's one encoding and meeting its key checks, and never the identity key |
-| Serial | the certificate serial, a serial (Section 2.2) |
-| Key id | exactly `dromas-cert-v1` |
-| Principals | exactly one: the mailbox's address |
-| Validity | `valid after` ≤ now < `valid before`, at the verifier's clock, in whole seconds; each at or before `9999-12-31T23:59:59Z`; and `valid before` less `valid after` at most the protocol's maximum |
-| Critical options | none. A verifier MUST refuse a certificate with any critical option (draft-ietf-sshm-cert-03 §2.1.1) |
-| Extensions | none. A verifier MUST refuse a certificate with any extension |
-| Reserved | empty |
-| Nonce | exactly 32 bytes |
-| Signed by | the identity key, byte for byte as the key appears in the identity document, with the signature in the one form of the key's type, a security key's with user presence (Section 3.2) |
+- **A prekey statement and a pass name their signer's rank on line 3 (Sections 6, 8).** Rank 0 names the identity. Any other rank names the certificate with that certificate serial.
+- **The certificate travels with the signed object exactly where the table below says, to a server that keeps it among them, as two members:** `certificate`, the certificate's statement (Section 7), and `certificate_signature`, the identity's signature over that statement, each in base64.
 
-- **A verifier checks a certificate's dates at the verifier's clock, exactly, as the last of the certificate's checks (Section 5.4, step 4).** A certificate is valid from its `valid after`, and has ended at its `valid before` (Section 2.2). A verifier refuses a certificate with a date past `9999-12-31T23:59:59Z`, including `ssh-keygen`'s `forever`.
-- **A verifier refuses a certificate that runs longer than the protocol's maximum.** The protocol's maximum holds at every verifier, whatever any server serves as its own maximum (Section 15.5). A server also refuses a certificate that runs longer than the server's maximum (Section 11.7, step 6).
-- **The certified key is never the identity key (Section 15.5).**
-- **Every certificate MUST certify a new working key, one that no certificate made before it certified.** No verifier can check this rule. The certificate's maker keeps to the rule (Section 15.5).
-- **A maker dates the start of a certificate the skew allowance before the maker makes the certificate (Section 3.4).** The maker makes the certificate run as long as the party that has the identity key chooses, up to the server's maximum (Section 11.18), and never longer than the protocol's maximum. For example, this `ssh-keygen` command makes a certificate of `$DAYS` days and the skew allowance, with `-U` added for an identity in an agent:
+  | Signed object | Carried in | The certificate |
+  |---|---|---|
+  | a prekey statement | a registration, a renewal (Sections 11.7, 11.9) and the answer to a lookup (Section 11.8) | beside the prekey statement and its signature, exactly when the prekey statement's rank is not 0 |
+  | a message | the envelope (Section 9.1) | inside the signed line, exactly when a working key signs |
+  | a pass | none | the certificate that the server keeps: the current certificate, or on a registration or a renewal the certificate that the call brings (Section 8) |
 
-      ssh-keygen -s identity -I dromas-cert-v1 -n "$A" -z "$SERIAL" -V "-1h:+${DAYS}d" -O clear work.pub
-
-- **Certificate serials.**
-  - The maker gives a certificate the certificate serial that the maker's own clock gives, in seconds since 1970-01-01T00:00:00Z. Where that serial is at or below the highest certificate serial that the maker knows of for the mailbox, the maker gives the certificate one above that highest serial. The highest certificate serial the maker knows of is the highest of these:
-    - the current certificate's serial, as served;
-    - the serials of the certificates under which the mailbox registered, renewed or signed;
-    - the highest certificate serial the identity has revoked (Section 10.2).
-
-    So a certificate serial is always above the address's revocation serial.
-  - A verifier MUST NOT read a certificate serial as a time, or bound a certificate serial by the verifier's clock. Of two certificate serials, the higher one ranks higher.
-  - Two certificates of one identity can share a certificate serial. A verifier that meets both accepts either one, and keeps only their shared certificate serial.
-- **Nothing may depend on a P-256 signature having one set of bytes, a security key's included.** Anyone who has seen (r, s) can write (r, n − s) (Section 3.2). This is true of a certificate that a P-256 identity made, and of the prekey statements, passes, and messages that a P-256 identity or a P-256 working key signs.
+- **A verifier MUST refuse a prekey statement whose rank is 0 and that has a certificate beside it, and one whose rank is not 0 and that has none.** The certificate serial of the certificate beside a prekey statement MUST be the prekey statement's rank.
+- **An envelope that carries a certificate is signed under that certificate. An envelope that carries none is signed by the identity.** The envelope's signature covers the certificate, so the signature names its signer in what it signs.
 
 ### 5.3. Order
 
@@ -438,24 +369,22 @@ A certificate is an OpenSSH user certificate. A verifier MUST check every row of
 
 ### 5.4. Verifying a signature
 
-To verify the signature on a prekey statement, a pass or a message, a verifier MUST apply the following steps. The inputs are the armoured signature, the signed bytes, the namespace, the identity document of the mailbox that signed, and the verifier's clock. If any step fails, the verifier refuses the signature. A verifier MAY check in another order only where each signature gets the same result, and a refused signature the same reason.
+To verify the signature on a prekey statement, a pass or a message, a verifier MUST apply the following steps. The inputs are the signature, the signed bytes, the identity document of the mailbox that signed, the signer as the signed object names it (Section 5.2), the certificate where that signer is a certificate, and the verifier's clock. If any step fails, the verifier refuses the signature. A verifier MAY check in another order only where each signature gets the same result, and a refused signature the same reason.
 
-1. Check that the signature is no longer than the bound (Section 3.2).
-2. Parse the armour and the blob, and check that the signature is in the one form (Section 3.2).
-3. Read the signing key from the blob. If the signing key is the identity key, byte for byte as on line 2 of the identity document, the signer is the identity. Skip to step 5.
-4. Otherwise the signing key MUST be a certificate, so a bare working key fails. The signer is the certificate. Check the certificate by every rule of Section 5.2, including the identity's signature on the certificate. Of those rules, check `valid after` ≤ now < `valid before` last.
-5. Verify the SSHSIG over the signed bytes, in the namespace, under the identity key or the certified working key (`PROTOCOL.sshsig`, Section 3.2). A security key's signature without user presence fails this step (Section 3.2).
+1. Check that the signature is exactly the length of the key's type's signatures (Section 3.2): the identity key's type, or the type of the working key on the certificate's line 6. For ML-DSA-87 that is 4,627 bytes.
+2. If the signed object names the identity, the key is the identity key, the key of the identity document. Skip to step 4.
+3. Otherwise the signer is the certificate. Check the certificate by every rule of Section 7, including the identity's signature on the certificate. Where the signed object names a rank, check that the certificate serial is that rank. Of those rules, check `valid after` ≤ now < `valid before` last. The key is the working key that the certificate certifies.
+4. Verify the signature over the signed bytes, under the key (Section 3.2).
 
 The result is the signer, whose rank Section 5 gives. Each party applies revocations to the signer afterwards (Section 5.1).
 
 ## 6. The prekey statement
 
-A prekey statement has the form `prekey-statement`. The mailbox's signer (Section 5) signs the prekey statement in the namespace `dromas-prekey-v1:<A>`, `prekey-namespace`:
+A prekey statement has the form `prekey-statement`. The mailbox's signer (Section 5) signs the prekey statement:
 
 ```abnf
 prekey-statement = %s"dromas-prekey-v1" LF address LF rank LF serial LF
                    age-recipient LF time LF
-prekey-namespace = %s"dromas-prekey-v1:" address
 rank             = "0" / serial
 age-recipient    = %s"age" *bech32-hrp-char "1" 6*bech32-char
 bech32-hrp-char  = %x21-40 / %x5B-7E   ; printable ASCII but A-Z
@@ -463,9 +392,7 @@ bech32-char      = "0" / %x32-39 / %x61 / %x63-68 / %x6A-6E / %x70-7A
                    ; BIP 173's alphabet: no 1, b, i or o
 ```
 
-- **Rank:** the rank of the prekey statement's signer (Section 5). The rank is `0` when the identity signs. The rank is the certificate serial when a working key signs under a certificate.
-  - A verifier reads the rank of the signer from the signature's signing key (Sections 3.2, 5).
-  - A verifier MUST refuse a prekey statement whose rank differs from the rank of that signer. Such a prekey statement is invalid.
+- **Rank:** the rank of the prekey statement's signer (Section 5). The rank is `0` when the identity signs. The rank is the certificate serial when a working key signs under a certificate, and that certificate travels beside the prekey statement (Section 5.2).
 - **Serial:** the prekey serial, a serial (Section 2.2). Under one signer, each prekey statement's prekey serial is higher than the previous one's.
 - **Key:** an age recipient. The recipient's Bech32 human-readable part, before the last `1`, names the key's type (BIP 173). The key is written as age writes a recipient: of any length, with a valid checksum, and with the data in whole bytes.
   - The one prekey type is `mlkem768x25519`, named `age1pq`.
@@ -483,26 +410,49 @@ bech32-char      = "0" / %x32-39 / %x61 / %x63-68 / %x6A-6E / %x70-7A
 
   The sender seals and posts nothing to such a prekey statement.
 
-## 7. Sender key types
+## 7. Certificates
 
-A mailbox declares the optional identity key types its client verifies (Section 4.1), so that a sender of an optional type writes only to a mailbox that can read that sender's messages. Every mailbox accepts senders of every type that Section 4.1 defines.
+A certificate is a statement of the form `certificate-statement`, which the identity key signs (Section 3.2), with the identity's signature over that statement. The certificate certifies a working key to sign in the identity's place.
 
-- **In its registration (Section 11.7) and in each renewal (Section 11.9), a mailbox SHOULD declare in `sender_key_types` every optional key type its client verifies.** The declaration is a list of key type names. A lookup carries the list (Section 11.8).
-- **A mailbox MUST NOT list a type that Section 4.1 defines.**
-- **A sender whose identity key is of an optional type that the recipient did not list MUST NOT send.** A server refuses such a send with `403 unsupported_sender_key_type` (Section 11.10, step 7).
-- **The declaration belongs to the current prekey.** A renewal replaces the declaration with the renewal's own, or with none if the renewal carries none. An identical retry changes nothing (Sections 11.7, step 5; 11.9).
-- **The declaration is not signed.** A recipient's client decides which messages to accept by the key types the client verifies (Section 12.3), never by this list.
-- **A server keeps the names of the optional types it knows.** The server ignores every other name, including the name of a type that Section 4.1 defines.
+```abnf
+certificate-statement = %s"dromas-cert-v1" LF address LF serial LF time LF time LF
+                        base64-nonempty LF
+```
+
+A verifier MUST check every row of this table:
+
+| Line | Holds | Rule |
+|---|---|---|
+| 2 | the principal | the mailbox's address |
+| 3 | the certificate serial | a serial (Section 2.2) |
+| 4 | `valid after` | a time |
+| 5 | `valid before` | a time. `valid after` ≤ now < `valid before`, at the verifier's clock, in whole seconds; and `valid before` less `valid after` at most the protocol's maximum |
+| 6 | the working key | the working key's SubjectPublicKeyInfo, in base64 (Section 2.2), and of the form `mldsa87-spki` (Section 4.1); never the identity key: its bytes differ from the identity document's after line 1 |
+| | signed by | the identity key, the key of the identity document (Section 3.2) |
+
+- **A verifier checks a certificate's dates at the verifier's clock, exactly, as the last of the certificate's checks (Section 5.4, step 3).** A certificate is valid from its `valid after`, and has ended at its `valid before` (Section 2.2).
+- **A verifier refuses a certificate that runs longer than the protocol's maximum.** The protocol's maximum holds at every verifier, whatever any server serves as its own maximum (Section 15.5). A server also refuses a certificate that runs longer than the server's maximum (Section 11.7, step 6).
+- **Every certificate MUST certify a new working key, one that no certificate made before it certified.** No verifier can check this rule. The certificate's maker keeps to the rule (Section 15.5).
+- **A maker dates the start of a certificate the skew allowance before the maker makes the certificate (Section 3.4).** The maker makes the certificate run as long as the party that has the identity key chooses, up to the server's maximum (Section 11.18), and never longer than the protocol's maximum. Section 12.7 gives an example in OpenSSL.
+- **Certificate serials.**
+  - The maker gives a certificate the certificate serial that the maker's own clock gives, in seconds since 1970-01-01T00:00:00Z. Where that serial is at or below the highest certificate serial that the maker knows of for the mailbox, the maker gives the certificate one above that highest serial. The highest certificate serial the maker knows of is the highest of these:
+    - the current certificate's serial, as served;
+    - the serials of the certificates under which the mailbox registered, renewed or signed;
+    - the highest certificate serial the identity has revoked (Section 10.2).
+
+    So a certificate serial is always above the address's revocation serial.
+  - A verifier MUST NOT read a certificate serial as a time, or bound a certificate serial by the verifier's clock. Of two certificate serials, the higher one ranks higher.
+  - Two certificates of one identity can share a certificate serial. A verifier that meets both accepts either one, and keeps only their shared certificate serial.
+- **Two certificates are the same certificate when their statements are the same bytes,** whatever their signatures (Section 3.2).
 
 ## 8. The pass
 
 A mailbox proves itself to its server with a pass that the mailbox signs for itself, on every call that the mailbox makes as itself. The server issues nothing for the pass, and stores nothing.
 
-The pass has the form `pass-statement`. The mailbox's signer (Section 5) signs the pass in the namespace `dromas-pass-v1:<A>`, `pass-namespace`:
+The pass has the form `pass-statement`. The mailbox's signer (Section 5) signs the pass, and line 3 is that signer's rank:
 
 ```abnf
-pass-statement = %s"dromas-pass-v1" LF address LF server-name LF time LF
-pass-namespace = %s"dromas-pass-v1:" address
+pass-statement = %s"dromas-pass-v1" LF address LF rank LF server-name LF time LF
 server-name    = server-host [ ":" server-port ]
 server-host    = dns-name / "[" IPv6address "]"   ; in lowercase
 dns-name       = dns-label *( "." dns-label )   ; at most 253 characters
@@ -518,45 +468,43 @@ server-port    = %x31-39 *4DIGIT   ; no leading zero, at most 65535,
   - Anything else that RFC 3986's `host` allows is not a server name: IPvFuture, a zone, percent-encoding, or any other character.
   - For example, `https://dromas.dev:443` and `https://dromas.dev` both have the server name `dromas.dev`. `http://127.0.0.1:80` and `http://127.0.0.1` both have the server name `127.0.0.1`. `http://127.0.0.1:8080` has the server name `127.0.0.1:8080`.
 - **A server MUST write the `Host` of a request the same way, and drop a port of 443 and a port of 80 alike, so that checking a pass never depends on the scheme of the request.** The server reads the pass's server name from the request's `Host`, written that way.
-- **A client writes the pass as the value of one `Authorization` line, in the form `pass-authorization`.** In that value, the signature is the base64 of the armoured signature. A request with two `Authorization` lines carries no pass.
+- **A client writes the pass as the value of one `Authorization` line, in the form `pass-authorization`.** In that value, `rank` is the pass's line 3, and the signature is in base64. A request with two `Authorization` lines carries no pass.
 
   ```abnf
   pass-authorization = %s"dromas-pass" SP
                        %s"address=" DQUOTE address DQUOTE "," SP
+                       %s"rank=" DQUOTE rank DQUOTE "," SP
                        %s"not_after=" DQUOTE time DQUOTE "," SP
                        %s"signature=" DQUOTE base64-nonempty DQUOTE
   ```
 
-- **A server reads the value as RFC 9110 §11 lets a recipient read credentials, in the form `pass-credentials`.** The three parameters come in any order, each once, as a list (RFC 9110 §5.6.1). Each value is a token or a quoted-string (RFC 9110 §5.6.2, §5.6.4) that contains no backslash and has that value's form. The server verifies the signature over the pass built from those values, never over the header's text.
+- **A server reads the value as RFC 9110 §11 lets a recipient read credentials, in the form `pass-credentials`.** The four parameters come as a list (RFC 9110 §5.6.1), in any order. `pass-params` MUST hold each of `address-param`, `rank-param`, `not-after-param` and `signature-param` exactly once. Each value is a token or a quoted-string (RFC 9110 §5.6.2, §5.6.4) that contains no backslash and has that value's form. The server verifies the signature over the pass built from those values, never over the header's text.
 
   ```abnf
   pass-credentials = pass-scheme 1*SP [ pass-gap ] pass-params [ pass-gap ]
   pass-scheme      = "dromas-pass"
-  pass-params      = address-param pass-gap not-after-param pass-gap signature-param
-                   / address-param pass-gap signature-param pass-gap not-after-param
-                   / not-after-param pass-gap address-param pass-gap signature-param
-                   / not-after-param pass-gap signature-param pass-gap address-param
-                   / signature-param pass-gap address-param pass-gap not-after-param
-                   / signature-param pass-gap not-after-param pass-gap address-param
+  pass-params      = pass-param 3( pass-gap pass-param )
+  pass-param       = address-param / rank-param / not-after-param / signature-param
   pass-gap         = 1*( OWS "," ) OWS   ; empty list elements skipped
   address-param    = "address" BWS "=" BWS ( address / DQUOTE address DQUOTE )
+  rank-param       = "rank" BWS "=" BWS ( rank / DQUOTE rank DQUOTE )
   not-after-param  = "not_after" BWS "=" BWS DQUOTE time DQUOTE
   signature-param  = "signature" BWS "=" BWS
                      ( base64-token / DQUOTE base64-nonempty DQUOTE )
   base64-token     = 1*( 4( ALPHA / DIGIT / "+" ) )   ; base64 that is a token
   ```
 
-- **A server MUST refuse a value that is too long with `401 invalid_pass`, before the server hashes, parses, or verifies the value.** A value is too long when, whitespace included, the value is longer than the form a client writes with a signature as long as the bound (Section 3.2).
+- **A server MUST refuse a value that is too long with `401 invalid_pass`, before the server hashes, parses, or verifies the value.** A value is too long when, whitespace included, the value is longer than the form a client writes with a rank of 16 digits and the longest signature of a key type that the server registers (Section 3.2), 4,627 bytes for ML-DSA-87.
 - **Lifetime.** A client signs a pass to end at most 60 minutes after signing. A server accepts a pass that has not ended and that ends at most 65 minutes after the time on the server's own clock: the pass's 60 minutes, and 5 minutes for clocks that differ.
 - **A client MAY keep a pass, and use the kept pass for its calls until the pass is about to end.** A client MUST NOT use a kept pass with more than 60 minutes left, because the client's clock has then gone back since the client signed the pass. A client MUST NOT send a kept pass to a server whose name is not the one the pass was signed for. It keeps that name beside the pass, and signs a new pass for any other server, which could otherwise replay the kept pass at the server it names.
-- **A server MAY remember a pass it has verified, by the pass's values with the signature in the one form (Section 3.2).**
-- **Which signer.** A server accepts a pass:
-  - by the mailbox's identity, always;
-  - by a certificate, only where that certificate is exactly the current certificate, as the bytes the server keeps.
+- **A server MAY remember a pass it has verified, by the pass's values, its signature included.** Two signatures of one pass are two passes (Section 3.2).
+- **Which signer.** The pass's rank names its signer (Section 5.2). A server verifies the pass under that signer's key, and accepts a pass:
+  - by the mailbox's identity, rank 0, always;
+  - by a certificate, only where the rank is the certificate serial of the current certificate, under the key of the current certificate as the server keeps it.
 
   The exception: on a registration (Section 11.7) and on a renewal (Section 11.9), the server accepts a pass by the certificate of the prekey statement that the call brings, in place of the current certificate.
 
-  A server accepts a pass only where the pass's server name is one of the server's names (Section 11.1). A server reads a pass by the form of the pass's signer (Section 5).
+  A server accepts a pass only where the pass's server name is one of the server's names (Section 11.1).
 - **A client whose pass a server refuses MAY sign another pass and try once more.** A refusal of that second pass is the call's answer. The client MUST NOT retry at all after a `certificate_revoked` that the client finds final when the mailbox looks itself up (Section 12.5). When a server refuses both passes for their time, the cause is the mailbox's clock (Section 15.7).
 - **A lookup (Section 11.8), the link page (Section 4.3), publishing a revocation and looking up revocations (Section 11.15) accept no pass.** A server reads no pass on these calls, whatever `Authorization` they carry.
 
@@ -564,10 +512,10 @@ server-port    = %x31-39 *4DIGIT   ; no leading zero, at most 65535,
 
 | Code | When |
 |---|---|
-| `certificate_revoked` | the call accepts a pass by the current certificate, the identity has revoked that certificate, and the pass does not name the identity's key (Section 11.4, rule 1); or the call brings a prekey statement under a certificate that the identity revoked |
+| `certificate_revoked` | the call accepts a pass by the current certificate, the identity has revoked that certificate, and the pass's rank is not 0 (Section 11.4, rule 1); or the call brings a prekey statement under a certificate that the identity revoked |
 | `pass_expired` | at the server's clock, the pass has ended or ends more than 65 minutes ahead, or the pass's certificate has not begun or has ended |
-| `certificate_superseded` | the pass is by any key other than the identity's and the certificate that the call accepts a pass by, or the certificate that the server keeps for the mailbox does not verify |
-| `invalid_pass` | there is no pass, or the pass is not this mailbox's, or the pass is not for this server, or the pass does not verify |
+| `certificate_superseded` | the pass's rank is neither 0 nor the certificate serial of the certificate that the call accepts a pass by, or the certificate that the server keeps for the mailbox does not verify |
+| `invalid_pass` | there is no pass, or the pass is not this mailbox's, or the pass is not for this server, or the pass does not verify, a pass that names the certificate serial of the certificate that the call accepts a pass by and that another certificate of that serial signed among them |
 
 A `certificate_superseded` answer names, in `certificate_serial`, the certificate that the call should have used:
 
@@ -593,6 +541,8 @@ The envelope is one line of compact JSON, including the LF that ends the line. T
 | `sent_at` | required | a time: when the sender posted this copy (Section 12.2) |
 | `msg_id` | required | a UUID of any version, written as RFC 9562 §4 writes one, in lowercase: `msg-id`. A client makes a random UUID (version 4) once for each message, and keeps that UUID on every copy |
 | `identity` | required | the sender's identity document, in base64. `from` is the hash of the identity document |
+| `certificate` | where a working key signs | the statement of the certificate that the envelope is signed under (Section 7), in base64 |
+| `certificate_signature` | with `certificate` | the identity's signature over `certificate`, in base64 |
 | `body` | required | the message's content: any JSON value, carried as that value. A null body is a value |
 | `subject` | optional | a string |
 | `in_reply_to` | optional | a string: the `msg_id` of the message this message replies to |
@@ -605,6 +555,7 @@ msg-id    = 8lowhexdig "-" 4lowhexdig "-" 4lowhexdig "-" 4lowhexdig "-"
 lowhexdig = DIGIT / %x61-66   ; HEXDIG in lowercase
 ```
 
+- **`certificate` and `certificate_signature` name the envelope's signer (Section 5.2).** An envelope carries both, signed under the certificate that they carry, or neither, signed by the identity. A reader reads them at check 5 (Section 12.3).
 - **An empty string in `subject`, `in_reply_to` or `supersedes` is the same as the member left out.** A writer leaves out `subject`, `in_reply_to` or `supersedes` when the member's value would be an empty string.
 - **A sender MUST refuse an `in_reply_to` or `supersedes` that is not a `msg_id`.** A reader checks only that each is a string.
 - **`in_reply_to` is the sender's claim.** The sender signs `in_reply_to` with the rest of the envelope, but nothing ties it to a message that exists. A reader takes it as what the sender says the message replies to.
@@ -627,53 +578,46 @@ lowhexdig = DIGIT / %x61-66   ; HEXDIG in lowercase
 
 ### 9.2. The plaintext: envelope, signature, and padding
 
-The sender signs the envelope with its signer (Section 5), in the namespace `dromas-msg-v1:<recipient>`. For example, a sender that signs with its identity can run this command:
+The sender signs the envelope with its signer (Section 5). For example, a sender that signs with its identity can run this command, where `P` holds the envelope's line:
 
-    ssh-keygen -q -Y sign -n "dromas-msg-v1:$B" -f identity < P > P.sig
-
-A sender that signs with its working key, under the working key's certificate, uses `-f work-cert.pub` instead.
+    openssl pkeyutl -sign -rawin -inkey identity.pem -in P -out P.sig
 
 The plaintext is, in order:
 
-```
-{"v":1,"from":"…","to":"…","sent_at":"…","msg_id":"…","identity":"…","body":"…"}
------BEGIN SSH SIGNATURE-----
-U1NIU0lH…
------END SSH SIGNATURE-----
-................
-```
-
 1. **Line 1 is the envelope.** The sender signs the bytes of line 1, LF included.
-2. **Then the signature.** The signature is as `ssh-keygen` writes it, up to and including its END line.
+2. **Then the signature,** raw, with no length and no delimiter. The signature is exactly the length of the signer's key type's signatures (Section 3.2): 4,627 bytes for ML-DSA-87. The signer's key type is the type of the identity that the envelope carries, or, where the envelope carries a certificate, the type of the working key on the certificate's line 6 (Section 5.2). Either is the OID of the key's AlgorithmIdentifier (Section 4.1).
 3. **Then padding.** The padding runs to the end of the plaintext (Section 9.3).
 
-A sender writes the plaintext as `plaintext`, and signs in the namespace `msg-namespace`:
+A sender writes the plaintext as `plaintext`:
 
 ```abnf
-plaintext     = envelope-line ssh-signature padding
-envelope-line = 1*( %x00-09 / %x0B-FF ) LF   ; the envelope (Section 9.1)
-padding       = *"."   ; Section 9.3
-msg-namespace = %s"dromas-msg-v1:" address
+plaintext         = envelope-line signature padding
+envelope-line     = 1*( %x00-09 / %x0B-FF ) LF   ; the envelope (Section 9.1)
+signature         = mldsa87-signature   ; the signer's key type's (Section 3.2);
+                                        ; a type defined later adds its own
+mldsa87-signature = 4627OCTET
+padding           = *"."   ; Section 9.3
 ```
 
 A reader MUST separate the parts by these rules:
 
 1. **The reader verifies the signature over line 1 exactly as decrypted.** The reader reads the envelope's members from those same bytes, never from anything rebuilt.
 2. **Each part has one place, and nothing is searched for.**
-   - Line 2 MUST be the signature's BEGIN line, ending in LF.
-   - The block ends at the first END line, which MUST be followed by LF.
-   - If the byte right after the first END line is any byte other than LF, or there is no byte after that END line, the reader refuses the message. The reader does not look for a later END line.
-   - The bytes after the LF that follows the first END line are never parsed or shown.
-3. **One signature, one identity.** The reader verifies the signature against the identity that the envelope carries. The verdict is the result of that verification alone.
+   - Line 1 ends at the first LF of the plaintext.
+   - The reader reads line 1 before it takes the signature: from the envelope's `identity`, and from its `certificate` where it carries one, the reader learns the signer's key type, and so the signature's length.
+   - The bytes after that LF, exactly that many, are the signature.
+   - The reader refuses a plaintext that has no LF, or that ends before the signature's last byte. A signer's key of a type that the reader does not verify is refused as `unsupported_key_type`, never as malformed.
+   - The bytes after the signature are padding, and are never parsed or shown.
 
-The namespace binds the signature to the message's recipient. A message signed for one mailbox does not verify in another mailbox's namespace.
+   Section 12.3 gives the order in which a reader makes these checks, checks 2 to 4.
+3. **One signature, one signer.** The reader verifies the signature against the identity that the envelope carries, or under the certificate that the envelope carries (Section 5.2). The verdict is the result of that verification alone.
 
 ### 9.3. Padding
 
 A sender pads every message so that the message's ciphertext is a whole number of blocks.
 
 - **Block.** A block is the smallest power of two that is both at least 1/16 of the ciphertext's size and at least 1 KiB.
-- **Padding.** The padding is `.` bytes after the signature's END line, up to the end of the plaintext.
+- **Padding.** The padding is `.` bytes after the signature, up to the end of the plaintext.
   - The sender adds as many padding bytes as make the ciphertext the next whole number of blocks.
   - A ciphertext that is already a whole number of blocks gets no padding.
   - The padding is not signed.
@@ -697,11 +641,10 @@ The sender encrypts the plaintext to the recipient's prekey with age (C2SP age),
 A mailbox's identity can revoke the mailbox's address permanently. Only the identity can revoke the address.
 
 - **The revocation statement is fixed text, `revocation-of-address`.** The statement has no date, no reason, and no number. A verifier builds the statement from the address. Therefore a copy signed at any time is the same revocation statement.
-- **The identity key signs the revocation statement.** The signature is in the namespace `dromas-revoke-v1:<A>`, `revoke-namespace`, with the bare identity key as the signing key. A working key's signature over the same revocation statement, under a certificate of that identity, is not a revocation. When a verifier checks this signature, the verifier's `allowed_signers` line names the identity key with no `cert-authority`.
+- **The identity key signs the revocation statement (Section 3.2).** A verifier verifies the signature under the identity key alone, so a working key's signature over the same revocation statement is not a revocation.
 
   ```abnf
   revocation-of-address = %s"dromas-revoke-v1" LF address LF
-  revoke-namespace      = %s"dromas-revoke-v1:" address
   ```
 
 - **A revocation of the address reaches back, and nothing undoes it.** After a verifier has verified a revocation of the address, the verifier:
@@ -714,11 +657,10 @@ A mailbox's identity can revoke the mailbox's address permanently. Only the iden
 The identity revokes every certificate it made through a revocation serial, including that serial, and keeps its address.
 
 - **The revocation statement, `revocation-of-certificates`, carries the address and the revocation serial.**
-- **The identity key signs the revocation statement.** The signature is in the namespace `dromas-revoke-certs-v1:<A>`, `revoke-certs-namespace`. As a shell command: `ssh-keygen -q -Y sign -n "dromas-revoke-certs-v1:$A" -f identity < statement > statement.sig`. A verifier refuses a working key's signature.
+- **The identity key signs the revocation statement (Section 3.2).** As a shell command: `openssl pkeyutl -sign -rawin -inkey identity.pem -in statement -out statement.sig`. A verifier verifies the signature under the identity key alone, so it refuses a working key's signature.
 
   ```abnf
   revocation-of-certificates = %s"dromas-revoke-certs-v1" LF address LF serial LF
-  revoke-certs-namespace     = %s"dromas-revoke-certs-v1:" address
   ```
 
 - **A revocation of certificates revokes every certificate of the address whose certificate serial is at or below its revocation serial.**
@@ -733,7 +675,7 @@ The identity revokes every certificate it made through a revocation serial, incl
 
   The address stays in use.
 - **A mailbox MUST NOT sign a message under a certificate that a revocation it keeps covers.**
-- **A mailbox MUST NOT make a certificate that its identity has revoked.** That is, the mailbox's next certificate serial is above the highest revocation serial that the mailbox keeps or that the mailbox's server shows the mailbox (Section 5.2). A revocation of certificates through 2^53 − 1 leaves no certificate to make.
+- **A mailbox MUST NOT make a certificate that its identity has revoked.** That is, the mailbox's next certificate serial is above the highest revocation serial that the mailbox keeps or that the mailbox's server shows the mailbox (Section 7). A revocation of certificates through 2^53 − 1 leaves no certificate to make.
 - **A verifier keeps a revocation of certificates permanently, as the verifier keeps a revocation of the address (Section 10.1).** A verifier keeps one revocation of certificates per address: a verified revocation through a higher revocation serial replaces the one kept, since it covers every certificate the lower one covers (Section 15.6).
 
 ### 10.3. The revocation record
@@ -748,9 +690,9 @@ A revocation record carries an identity's revocations, and the record proves its
   - Every writer writes this member. A server writes the member in its answers, and `api/openapi.yaml` requires the member there. A client writes the member in every revocation record it sends.
   - A reader accepts a revocation record without this member.
   - A reader MUST refuse a revocation record that names another type (a server refuses with `400 invalid_request`, and `type` in `param`).
-- **`identity`.** This member is the identity document. In a record that a server serves, the document MUST hash to the address, and its key MUST be in its type's one encoding and meet its type's key checks (Section 4.1).
-- **`revocation_signature`.** If present, this member is the revocation of the address (Section 10.1): the revocation's armoured signature, in base64.
-- **`revoked_certificates` and `revoked_certificates_signature`.** If present, these two members are the revocation of certificates (Section 10.2): the revocation statement's three lines and the armoured signature over those lines, each in base64. The revocation statement MUST have exactly that form, with the address as its line 2.
+- **`identity`.** This member is the identity document. In a record that a server serves, the document MUST hash to the address, and MUST have the form of Section 4.1.
+- **`revocation_signature`.** If present, this member is the revocation of the address (Section 10.1): the identity's signature over the revocation statement, in base64.
+- **`revoked_certificates` and `revoked_certificates_signature`.** If present, these two members are the revocation of certificates (Section 10.2): the revocation statement's three lines and the identity's signature over those lines, each in base64. The revocation statement MUST have exactly that form, with the address as its line 2.
 - **The members are in any order.** A revocation record that a server serves MUST carry at least one of the two revocations.
 - **A reader acts only on what verifies.** A record that parses but is malformed by these rules shows nothing (Section 12.5): for example, a record with no identity, an identity that does not hash to the address, or neither revocation. A record that a reader cannot parse is no record, for example one that names another type or has a byte member that is not base64; a server's answer that carries one is no answer (Section 12.3, check 7).
 - **A reader ignores an unknown member of a revocation record, a server among them (Section 3.3).**
@@ -831,8 +773,8 @@ This table gives each code's meaning, and how a client acts on the code:
 | 400 | `invalid_request` | a request body that is not a JSON text Section 3.3 accepts; a member or query parameter, named in `param`, that is missing, unknown, repeated, or has a value the call does not accept, including a byte member that is not base64 in base64's one encoding (Section 2.2); a send's body whose age header does not parse (Section 11.10, step 4) |
 | 400 | `invalid_address` | a first path segment under `/v1/` that begins with an ASCII letter and `_`, and is not an `address` (Sections 4.2, 11.2) |
 | 400 | `identity_mismatch` | an identity document that does not hash to the address, or that does not have the form Section 4.1 gives |
-| 400 | `unsupported_key_type` | an identity key type that this protocol does not define, or that this server does not register; `key_types` lists the types the server registers |
-| 400 | `invalid_key` | an identity key that fails its type's key checks; a prekey statement or certificate that is malformed or badly signed |
+| 400 | `unsupported_key_type` | an identity document of a key type that this protocol does not define, or that this server does not register (Section 4.1) |
+| 400 | `invalid_key` | a prekey statement or certificate that is malformed or badly signed, or a prekey statement whose rank its certificate does not match (Section 5.2) |
 | 400 | `invalid_validity_period` | at the server's clock, a certificate that has not yet begun or has ended, or a prekey statement that has ended or ends more than 8 days and an hour ahead. The cause is nearly always the client's clock |
 | 400 | `certificate_lifetime_too_long` | a certificate that runs longer than the server's maximum (Section 11.7, step 6); `max_certificate_lifetime_seconds` gives the maximum |
 | 400 | `invalid_recipients` | a send's age file that does not have exactly one native stanza of the current prekey's type, or that has anything beside that stanza and the grease stanzas that the server ignores (Section 11.10, step 7) |
@@ -841,7 +783,6 @@ This table gives each code's meaning, and how a client acts on the code:
 | 403 | `sender_not_registered` | the mailbox that a send's pass names is not registered |
 | 403 | `sender_revoked` | the sending mailbox is revoked |
 | 403 | `sender_not_allowed` | the recipient's ACL does not admit the sender (Section 11.14). The refusal is final for the message |
-| 403 | `unsupported_sender_key_type` | the recipient's client does not verify the sender's identity key type (Section 7); `key_type` names that type |
 | 403 | `invalid_adopt_key` | an adopt key that this server did not make, or that is spent, expired or revoked (Section 11.16) |
 | 404 | `mailbox_not_found` | the mailbox was never registered, or is forgotten |
 | 404 | `message_not_found` | the message is gone: acked or expired |
@@ -877,7 +818,7 @@ A server chooses which refusal it answers first, except where this specification
 
    | Call | Answers before any pass |
    |---|---|
-   | A call with a mailbox's own pass, other than a registration (Section 11.7) | `404 mailbox_not_found` for an unknown mailbox; `410 mailbox_revoked` for a revoked mailbox; `401 certificate_revoked` where the call accepts a pass by the current certificate, the identity has revoked that certificate, and the pass does not name the identity's key |
+   | A call with a mailbox's own pass, other than a registration (Section 11.7) | `404 mailbox_not_found` for an unknown mailbox; `410 mailbox_revoked` for a revoked mailbox; `401 certificate_revoked` where the call accepts a pass by the current certificate, the identity has revoked that certificate, and the pass's rank is not 0 |
    | A send, about its sender | `403 sender_not_registered`, `403 sender_revoked`, `401 certificate_revoked` |
    | A lookup | `404 mailbox_not_found`, or `410 mailbox_revoked` with the address's revocation record |
    | Looking up revocations | `404 revocation_not_found`, or `200` with the revocation record |
@@ -975,23 +916,15 @@ This table gives the answer to each call in each state, for a call that the call
 
 ### 11.7. Register
 
-A registration, `PUT /v1/<A>`, carries `identity`, `prekey` and `prekey_signature` (the exact bytes of each, in base64). The registration also carries `sender_key_types` if the mailbox declares any. The registration carries a pass by the signer of that prekey statement. The mailbox is in use at once.
+A registration, `PUT /v1/<A>`, carries `identity`, `prekey` and `prekey_signature` (the exact bytes of each, in base64). Where the prekey statement's rank is not 0, the registration also carries the prekey statement's certificate in `certificate` and `certificate_signature` (Section 5.2). The registration carries a pass by the signer of that prekey statement. The mailbox is in use at once.
 
 The server checks:
 
 1. The address in the path is an `address` (Section 4.2) → otherwise `invalid_address`.
-2. The body has exactly those members → otherwise `invalid_request`, naming the member.
-3. `identity` hashes to the address and has the form of an identity document (Section 4.1) → otherwise `identity_mismatch`.
-4. **The key's type and the key:**
-
-   | Check | Otherwise |
-   |---|---|
-   | the type is one this protocol defines | `unsupported_key_type` |
-   | the key is in its one encoding | `identity_mismatch` |
-   | the key meets its type's key checks | `invalid_key` |
-
-   A server registers `ssh-ed25519` and any other defined types that its operator chooses. The server answers every other type `unsupported_key_type`, with the list of types the server registers.
-5. **A registration never changes a registered mailbox.** When the server keeps the mailbox, the server answers the registration from the server's record of the mailbox, once steps 1 to 4 are met. The table below gives the answer. This answer comes ahead of every other refusal of this call. This answer also comes ahead of every count except the budgets that bound any call (Section 11.5).
+2. The body has `identity`, `prekey` and `prekey_signature`, both or neither of `certificate` and `certificate_signature`, and no other member → otherwise `invalid_request`, naming the member.
+3. `identity` hashes to the address and has the form `identity-document` (Section 4.1) → otherwise `identity_mismatch`.
+4. **The key's type.** The bytes after the tag line are `mldsa87-spki` → otherwise `unsupported_key_type` where they are `other-spki`, and `identity_mismatch` where they are neither (Section 4.1).
+5. **A registration never changes a registered mailbox.** When the server keeps the mailbox, the server answers the registration from the server's record of the mailbox, once steps 1 to 4 are met, and keeps what it stored, the stored signatures included. The table below gives the answer. This answer comes ahead of every other refusal of this call. This answer also comes ahead of every count except the budgets that bound any call (Section 11.5).
 
    | The server holds | The request | Answer |
    |---|---|---|
@@ -1003,10 +936,10 @@ The server checks:
 6. **The prekey statement and its signer.** Each of these is true:
    - the prekey statement has the form of Section 6;
    - line 2 is the address;
-   - line 3 is the rank of the signer;
+   - line 3 is the rank of the signer: `0` with no certificate in the body, or the certificate serial of the certificate in the body (Section 5.2);
    - line 5 is a valid age recipient of the prekey type, whose X25519 half is not of small order;
-   - the signer is that identity, or a certificate of that identity that meets every rule of Section 5.2;
-   - the namespace is `dromas-prekey-v1:<A>`;
+   - the signer is that identity, or a certificate of that identity that meets every rule of Section 7;
+   - the signature verifies under the signer's key (Section 5.4);
    - the prekey statement's `not_after` is after now and at most 8 days and an hour after now.
 
    Otherwise the server answers `invalid_key`, or `invalid_validity_period` where the check that fails is the certificate's time or the prekey statement's `not_after`.
@@ -1016,13 +949,13 @@ The server checks:
    - a certificate that the identity revoked, according to the revocations the server keeps for the address (Section 5.1) → `401 certificate_revoked`.
 7. **The pass.** The pass (Section 8) is this mailbox's, is for this server, has not ended, and is by the identity or by the signer of step 6 → otherwise a `401` (Section 15.5).
 8. **A new mailbox.** The server stores the new mailbox as `active` → `201 {}`. If another request has registered the mailbox meanwhile, the server answers this registration as step 5 does.
-9. **The server keeps the prekey statement's signer as the current signer.** That signer is the identity, or a certificate. For a certificate, the server keeps the certificate serial as well. Section 8 gives which passes the server then accepts, and Section 11.9 gives which later prekey statements the server accepts.
+9. **The server keeps the prekey statement's signer as the current signer.** That signer is the identity, or a certificate. For a certificate, the server keeps the certificate and its signature as the call carried them. Section 8 gives which passes the server then accepts, and Section 11.9 gives which later prekey statements the server accepts.
 
 ### 11.8. Look up a mailbox
 
 A lookup, `GET /v1/<A>`, accepts no pass (Section 8). The lookup answers with the information a sender needs before posting, and with the information a mailbox checks about itself (Sections 12.4, 12.5).
 
-- **An active mailbox.** The server answers `200` with `identity`, `prekey` and `prekey_signature`. The answer also carries `sender_key_types` if the mailbox declared any. If the server keeps a revocation of the mailbox's certificates, the answer also carries `revoked_certificates` with `revoked_certificates_signature`.
+- **An active mailbox.** The server answers `200` with `identity`, `prekey` and `prekey_signature`. Where the current signer is a certificate, the answer also carries `certificate` and `certificate_signature` as the server keeps them (Section 5.2). If the server keeps a revocation of the mailbox's certificates, the answer also carries `revoked_certificates` with `revoked_certificates_signature`.
 - **An unknown address.** The server answers `404 mailbox_not_found`, whatever certificates the address's identity has revoked. Looking up revocations serves those revocations (Section 11.15).
 - **A revoked address.** The server answers `410 mailbox_revoked`, with the revocation record in `record`.
 - **A lookup is public.** A client sends no pass on a lookup. The server counts a lookup as Section 11.5 says.
@@ -1030,11 +963,11 @@ A lookup, `GET /v1/<A>`, accepts no pass (Section 8). The lookup answers with th
 
 ### 11.9. Renew the prekey
 
-A renewal, `PUT /v1/<A>/prekey`, carries `prekey` and `prekey_signature`, and `sender_key_types` if the mailbox declares any. The renewal carries a pass by the signer of that prekey statement or by the identity.
+A renewal, `PUT /v1/<A>/prekey`, carries `prekey` and `prekey_signature`, and `certificate` and `certificate_signature` where the prekey statement's rank is not 0 (Section 5.2). The renewal carries a pass by the signer of that prekey statement or by the identity.
 
 The server accepts a renewal because the renewal's prekey statement is later than the current statement, and is signed by the identity or by a working key that the identity certified. The renewal needs no pass by the current signer. So a mailbox that lost its working key comes back by renewing under a new certificate. A mailbox also moves to a new certificate, its first included, by renewing.
 
-- **An identical retry.** The server answers an identical retry from the server's record of the mailbox. This answer comes ahead of every check below, and ahead of every count except the budgets that bound any call (Section 11.5). The answer is `200 {}` once the retry's pass is verified and the retry's preconditions are true (Section 11.2), or `401 certificate_revoked` while the current signer is revoked.
+- **An identical retry.** The server answers an identical retry from the server's record of the mailbox, and keeps what it stored, the stored signatures included. This answer comes ahead of every check below, and ahead of every count except the budgets that bound any call (Section 11.5). The answer is `200 {}` once the retry's pass is verified and the retry's preconditions are true (Section 11.2), or `401 certificate_revoked` while the current signer is revoked.
 - **Any other prekey statement.** The server verifies any other prekey statement as at registration (Section 11.7, steps 6 and 7). The prekey statement MUST be later than the current statement by `(c, p)` (Section 5.3). That is, the prekey statement is signed by a signer of higher rank at any prekey serial, or by the current signer at a higher prekey serial. Otherwise:
 
   | The new prekey statement is signed | Answer |
@@ -1045,7 +978,6 @@ The server accepts a renewal because the renewal's prekey statement is later tha
 
 - **On success:**
   - The new prekey becomes the current prekey, and the new prekey statement's signer becomes the current signer. So the server no longer accepts a pass by a certificate that the renewal replaced (Section 8).
-  - The renewal's declaration (Section 7) is the mailbox's declaration from then on.
   - The server answers `200 {}`.
 - **Counting.** Section 11.5 gives how the server counts a renewal (`renewals`, `certificates`). An identical retry spends neither quota. The server answers a renewal past either quota with `429 rate_limited`, naming that quota.
 - **A forgotten mailbox.** The server answers a renewal of a mailbox it has forgotten with `404 mailbox_not_found` (Section 12.4).
@@ -1054,7 +986,7 @@ The server accepts a renewal because the renewal's prekey statement is later tha
 
 A send, `POST /v1/<B>/messages?prekey_sha256=<hash>`, carries the sender's pass. The send's body is the age file's exact bytes (`Content-Type: application/vnd.age`, age's registered media type). The server answers the send `201` with `id`, `received_at` and `expires_at`, and `Location: /v1/<B>/messages/<id>`. The sender is the mailbox that the pass names.
 
-`prekey_sha256` is REQUIRED. `prekey_sha256` names the prekey statement that the age file is sealed to, as `statement-hash`: the SHA-256 of the prekey statement's bytes as the lookup of `B` served them (Section 11.8). The hash covers the prekey statement alone, never the prekey statement's signature. Another encoding of the same signature (Section 3.2) does not change the hash.
+`prekey_sha256` is REQUIRED. `prekey_sha256` names the prekey statement that the age file is sealed to, as `statement-hash`: the SHA-256 of the prekey statement's bytes as the lookup of `B` served them (Section 11.8). The hash covers the prekey statement alone, never the prekey statement's signature or certificate.
 
 ```abnf
 statement-hash = 64lowhexdig
@@ -1086,7 +1018,6 @@ The server checks the steps below. Only step 9 stores anything.
    | Failure | Answer |
    |---|---|
    | `B`'s current prekey is past its `not_after`, or the current signer is one `B`'s identity has revoked | `409 prekey_expired` |
-   | The sender's identity key is of an optional type (Section 4.1) that `B` did not declare (Section 7) | `403 unsupported_sender_key_type` |
    | `prekey_sha256` is not the hash of `B`'s current statement | `409 prekey_superseded` |
    | The age file does not have **exactly one native stanza** (`mlkem768x25519`) of the current prekey's type, or has anything beside that stanza and the grease stanzas that the server ignores | `invalid_recipients` |
 
@@ -1275,7 +1206,7 @@ A mailbox may belong to one account at its server. The protocol fixes how a mail
 - **`latest_version`:** the latest version the server names, when the server names one.
 - **`deprecations`:** the list of deprecations. Each entry has `below` or `version`, and has `effective_at`, the deprecation's date as a time (Section 2.2).
 - **`sunsets`:** the list of scheduled sunsets, each written the same way. A sunset whose date has passed stays in the list until the server raises the version floor past that sunset.
-- **`max_certificate_lifetime_seconds`:** the server's maximum, in seconds (Section 11.7, step 6). The server's maximum is the longest that a certificate the server accepts may run, measured as `valid before` less `valid after`. The server's maximum is more than the TTL and an hour, and at most the protocol's maximum (Section 5.2). A client makes no certificate longer than the protocol's maximum, whatever `max_certificate_lifetime_seconds` says.
+- **`max_certificate_lifetime_seconds`:** the server's maximum, in seconds (Section 11.7, step 6). The server's maximum is the longest that a certificate the server accepts may run, measured as `valid before` less `valid after`. The server's maximum is more than the TTL and an hour, and at most the protocol's maximum (Section 7). A client makes no certificate longer than the protocol's maximum, whatever `max_certificate_lifetime_seconds` says.
 - **`capabilities`:** the list of the capabilities of version 1 that the server serves, each by `name`. A capability name has the form `capability-name`, and is defined in this section. A client ignores a name it does not know. A client uses a capability only if the server lists that capability. This version defines no capability.
 
   ```abnf
@@ -1294,6 +1225,7 @@ A server lists at most 64 deprecations, 64 sunsets, and 64 capabilities. A clien
 ### 12.1. Keys and the clock
 
 - **A client MUST NOT derive a prekey from a seed.** Forward secrecy rests on the deletion of each retired prekey (Section 15.3), and whoever holds a seed can make every prekey again.
+- **A client makes each identity key and each working key from a fresh seed, as FIPS 204 Section 3.6.1 requires, and MUST NOT derive the seed from a passphrase or from another key.** Whoever holds what a seed came from can make the key again.
 - **A client MUST NOT adopt a server's `Date` as the client's clock.** A mailbox checks everything against its own clock (Section 15.7).
 - **A client MUST check the `Date` of every answer from its server that carries one (RFC 9110 §6.6.1), against the client's own clock, before the client uses anything of that answer.** Where the two differ by more than 5 minutes, either way, the client MUST fail the call and use nothing of the answer. A client checks no answer that lacks a `Date`, or whose `Date` is not an HTTP-date (RFC 9110 §5.6.7). A pass carries only its end, so a server accepts a pass from a clock as far behind as the pass is long, and this check bounds a slow clock in its place (Section 15.7).
 - **A client uses a key that decrypts messages on the messages the client fetches (Section 12.3), and on nothing else a server sends.**
@@ -1307,16 +1239,16 @@ A server lists at most 64 deprecations, 64 sunsets, and 64 capabilities. A clien
   - The client refuses a served identity document of a key type that the client does not verify, and seals nothing.
   - The client pins the served identity only after something that identity signed has verified, which is the served prekey statement or a revocation. A later lookup never replaces the pin.
 - **The prekey statement:**
-  - the signature verifies by Section 5.4, with that identity's document as the input;
+  - the signature verifies by Section 5.4, with that identity's document and the certificate that the lookup carries beside the statement as the inputs (Section 5.2);
   - the prekey statement meets every rule of Section 6:
-    - the form and namespace;
+    - the form;
     - line 2 the recipient's address;
     - line 3 the rank of the signer;
     - the key;
     - the `not_after` not passed;
     - the prekey statement not earlier than any prekey statement the sender has seen (Section 5.3).
 
-  The sender records the prekey statement's `(c, p)` once the statement's signature, form, namespace, address and rank have checked, and no revocation that the sender keeps covers its signer. The statement must also be not earlier than any the sender has seen. The sender records the value whatever the key's type, the `not_after`, and whether the recipient's client verifies the sender's key type (Section 7) then find.
+  The sender records the prekey statement's `(c, p)` once the statement's signature, form, address and rank have checked, and no revocation that the sender keeps covers its signer. The statement must also be not earlier than any the sender has seen. The sender records the value whatever the key's type and the `not_after` then find.
 - **Revocations:**
   - The sender verifies any revocation of the recipient's address or certificates that the lookup carries, and keeps each one that verifies (Section 12.5).
   - The sender posts nothing to an address if the sender keeps a revocation of that address, and makes no call about that address.
@@ -1354,17 +1286,19 @@ A client drains its mailbox: it lists (Section 11.11), fetches the message of ea
 **The checks, in this order.** Each check but check 9 names the code it refuses with. A client MUST NOT accept a message that does not clear every check.
 
 1. **Check 1, decryption.** The reader decrypts the file, in age's binary format (Section 9.4), trying every retained prekey (`decrypt_error`). A reader MUST refuse a file without exactly one native stanza as `decrypt_error`, before any key agreement. No server accepts such a file as a send (Section 11.10, step 7).
-2. **Check 2, layout.** The plaintext has the layout of Section 9.2: the envelope on line 1, then a signature block from line 2 to the first END line, followed by LF (`malformed_message`).
+2. **Check 2, line 1.** The plaintext has an LF, which ends line 1, the envelope (`malformed_message`). Check 4 takes the signature, once the signer's key type is known (Section 9.2).
 3. **Check 3, JSON.** The envelope is one JSON object, read by Section 3.3's rules for a JSON text, the rule on types aside, and the envelope's body meets the same rules (`invalid_envelope`). Check 6 reads the types of the envelope's members. The client passes the body on unchanged.
 4. **Check 4, identity.** The sender's identity document comes from the envelope's `identity`.
-   - The document is base64, has the form of Section 4.1, and has a key in its type's one encoding that meets the key checks of the key's type (`invalid_identity`).
+   - The document is base64, and has the form of Section 4.1 (`invalid_identity`).
    - `from` MUST be the document's hash (`sender_mismatch`).
    - The reader refuses a well-formed document whose hash is `from` and whose key type the reader does not verify, as `unsupported_key_type`.
+   - The envelope carries both of `certificate` and `certificate_signature`, each a base64 string, or neither (Section 9.1). A `certificate` or `certificate_signature` of any other JSON type, or a string that is not base64, is refused as `invalid_signature`, and so is a certificate whose line 6 is not the base64 of an `spki` (Section 4.1).
+   - The reader refuses a certificate whose working key is of a type that the reader does not verify, as `unsupported_key_type`.
+   - After line 1, the plaintext holds a whole signature of the signer's key type: the identity's type, or the type of the working key on the certificate's line 6 (Section 9.2) (`malformed_message`).
 
 5. **Check 5, signature.** The signature meets all of these (`invalid_signature`):
    - the signature is over line 1 exactly as decrypted;
-   - the signature is in the namespace `dromas-msg-v1:<this mailbox>`;
-   - the signature verifies by Section 5.4, with that identity's document as the input.
+   - the signature verifies by Section 5.4, with that identity's document and the envelope's certificate, if it carries one, as the inputs.
 6. **Check 6, envelope.** The reader checks the rest of the envelope, in this order:
 
    | Order | Rule | Otherwise |
@@ -1419,7 +1353,7 @@ A client drains its mailbox: it lists (Section 11.11), fetches the message of ea
 - **A client MUST give each renewal a prekey unlike every prekey the mailbox has ever made.**
 - **Before each renewal, the mailbox looks itself up.** The mailbox keeps each revocation of its certificates that the lookup carries and that verifies. A renewal goes ahead only on an answer to that lookup, except in the remedy (Section 12.6).
   - A mailbox whose current statement is signed by its identity renews under that identity, or under a certificate (below).
-  - A mailbox whose current statement is under a certificate renews under a certificate, because a prekey statement that the identity signs is earlier than the current statement (Section 5.3). A client that makes a new certificate gives it a certificate serial above the revocation serial of the revocation kept from that lookup (Section 5.2).
+  - A mailbox whose current statement is under a certificate renews under a certificate, because a prekey statement that the identity signs is earlier than the current statement (Section 5.3). A client that makes a new certificate gives it a certificate serial above the revocation serial of the revocation kept from that lookup (Section 7).
 - **A mailbox MUST check its own certificate at its own clock before signing under that certificate.** This check stops a mailbox whose clock has gone back past the certificate's start.
 - **Prekey lifetime.** A prekey is valid for at most 8 days, which is the TTL and a day, or for a shorter prekey lifetime that the mailbox's owner sets.
   - A client renews while enough of the prekey's lifetime is left for the clocks of the mailbox's senders (Section 3.4).
@@ -1465,7 +1399,7 @@ A client drains its mailbox: it lists (Section 11.11), fetches the message of ea
 The remedy is for a working key stolen without the identity that certified that working key. A stolen identity is answered instead by revoking the address (Section 10.1). The remedy runs where the identity is. The remedy's steps run in order: the remedy first revokes, then renews.
 
 1. **Look up the mailbox.** The client looks up the mailbox at the mailbox's own server. The client verifies any revocation of the mailbox's certificates that the lookup carries, and keeps each one that verifies. The remedy goes on even if the client cannot use the lookup's answer.
-2. **Revoke every certificate below the certificate serial of the mailbox's next certificate.** Section 5.2 gives that certificate serial. A certificate serial that the lookup served is below that certificate serial, so the revocation covers that certificate. The client signs one of these:
+2. **Revoke every certificate below the certificate serial of the mailbox's next certificate.** Section 7 gives that certificate serial. A certificate serial that the lookup served is below that certificate serial, so the revocation covers that certificate. The client signs one of these:
    - a new revocation of certificates through the serial one below that certificate serial;
    - a new signature on a revocation of certificates through a higher revocation serial that is already kept.
 
@@ -1478,20 +1412,25 @@ If the revocation of a mailbox's certificates covers the certificate that the ma
 
 ### 12.7. A mailbox whose identity is kept elsewhere
 
-A mailbox whose identity is kept elsewhere signs under certificates. The identity holder makes the mailbox's certificates and revocations. The mailbox keeps its working keys, prekeys, and state.
+A mailbox whose identity is kept elsewhere signs under certificates. The identity holder signs the mailbox's certificates and makes its revocations. The mailbox keeps its working keys, prekeys, and state.
 
-- **The mailbox makes and keeps each working key.** The identity holder certifies only the working key's public half. The steps run in this order:
-  1. The mailbox gives the identity holder the public key and the lowest certificate serial that the certificate may have. That lowest serial is one above the highest certificate serial the mailbox knows of for itself (Section 5.2).
-  2. The identity holder sets the certificate serial by Section 5.2, at that lowest serial or above. The identity holder makes the certificate run no longer than the server's maximum (Section 11.18), and never longer than the protocol's maximum (Section 5.2).
+- **The mailbox makes and keeps each working key.** The identity holder signs only the certificate's statement. The steps run in this order:
+  1. The mailbox writes the certificate's statement (Section 7) for the working key's public half, and gives it to the identity holder. The certificate serial is one above the highest certificate serial the mailbox knows of for itself (Section 7). The certificate begins the skew allowance before the mailbox's clock, and runs no longer than the server's maximum (Section 11.18).
+  2. The identity holder checks the statement before signing it: the address is the identity's; the certificate serial is above every revocation serial the identity holder has made (Section 10.2); the certificate runs no longer than the protocol's maximum (Section 7); and the working key is the one the identity holder means to certify, never the identity key. The identity holder gives the mailbox the identity's signature over the statement.
+
+     For example, with OpenSSL, where `request.cert` holds the statement and `identity.pem` holds the identity's private key as a PKCS#8 file of the seed alone [RFC 5958] [RFC 9881]:
+
+         openssl pkeyutl -sign -rawin -inkey identity.pem -in request.cert -out request.cert.sig
+
+     `openssl genpkey -algorithm ML-DSA-87 -provparam ml-dsa.output_formats=seed-only` writes a private key in that form.
   3. The mailbox checks the certificate against each of these:
-     - every rule of Section 5.2;
-     - a certificate serial no lower than the one the mailbox gave;
-     - the key the mailbox made.
+     - every rule of Section 7;
+     - the statement the mailbox gave, byte for byte.
   4. The mailbox renews under the certificate (Section 11.9). The mailbox uses any certificate that began less than an hour before the mailbox's clock (Section 12.4) only after that hour has passed.
 
   A prekey never leaves the mailbox. The identity holder has no key that decrypts messages.
 - **Between certificates, the mailbox renews under its current certificate.**
-- **A reader accepts a message signed under a certificate only while the certificate is valid at the reader's clock (Section 5.2).** A message can wait the TTL before a reader reads the message. So an identity holder gives the mailbox the next certificate before the current certificate's `valid before`, less the message margin (Section 2.3). For a certificate of the full maximum, that is the server's maximum less the skew allowance and the message margin, counted from when the identity holder made the certificate.
+- **A reader accepts a message signed under a certificate only while the certificate is valid at the reader's clock (Section 7).** A message can wait the TTL before a reader reads the message. So an identity holder gives the mailbox the next certificate before the current certificate's `valid before`, less the message margin (Section 2.3). For a certificate of the full maximum, that is the server's maximum less the skew allowance and the message margin, counted from when the identity holder made the certificate.
 - **After the certificate has ended, the mailbox's server accepts no pass under that certificate.** Nothing goes on until the identity holder gives the mailbox a certificate of higher rank. While the server keeps the mailbox, the server accepts the renewal under that new certificate (Sections 11.9, 13). After the server has forgotten the mailbox, that renewal registers the mailbox anew (Section 12.4).
 - **Wherever Sections 12.5 and 12.6 have a mailbox renew under a new certificate, this mailbox waits for its identity holder to give it a new certificate.** A certificate that the identity holder gives this mailbox counts as the owner asking (Section 12.4).
 - **A renewal answered `409 serial_too_low`, or `401 certificate_superseded` under the second pass that Section 8 allows, is final for the renewal's prekey statement (Section 12.4).** The mailbox signs no prekey statement at a higher prekey serial to get above the served one, because anyone who has the same working key can sign at any prekey serial. Only a certificate of higher rank gets above the served prekey statement.
@@ -1501,7 +1440,7 @@ A mailbox whose identity is kept elsewhere signs under certificates. The identit
 - **The remedy (Section 12.6) is split into these steps, in this order:**
   1. The identity holder runs steps 1 and 2.
   2. The mailbox makes a new working key, never one made before the revocation.
-  3. The identity holder certifies the new working key above the revocation serial.
+  3. The mailbox writes the new working key's certificate statement above the revocation serial, and the identity holder signs it (steps 1 and 2 above).
   4. The mailbox renews under the new certificate (step 3).
 
 ## 13. What a server stores, and for how long
@@ -1512,13 +1451,12 @@ A server chooses how it stores things. A server promises a client the following:
   - the mailbox's identity document;
   - the mailbox's state (Section 11.6);
   - the current statement and the statement's signature, as they were sent;
-  - the current signer and, where the signer is a certificate, the certificate serial;
-  - the sender key types that the mailbox declared;
+  - the current signer and, where the signer is a certificate, the certificate and its signature, as they were sent;
   - when the mailbox was registered;
   - the mailbox's account, if the mailbox has one;
   - the mailbox's ACL.
 
-  The server serves the current statement and the statement's signature as they were sent. The server stores no private key, no pass, and no record of when the mailbox was last seen.
+  The server serves the current statement, the statement's signature and the current certificate as they were sent. The server stores no private key, no pass, and no record of when the mailbox was last seen.
 - **Per address.** For an address with or without a mailbox, the server stores the identity document and the revocations that the address's identity made (Section 10). The server keeps both kinds permanently, a revocation of certificates replaced only by a higher one (Section 10.2), and so keeps the identity document permanently too. The server serves each one to anyone who looks up the address. Anyone can make an identity and revoke its address, so what a server keeps of addresses grows without bound, at the rate that Section 11.15 counts revocations.
 - **A server keeps a mailbox until nothing valid for the mailbox is left.** That date is the later of:
   - the latest `not_after` of any prekey statement that the server accepted for the mailbox, plus the TTL;
@@ -1544,7 +1482,7 @@ A server chooses how it stores things. A server promises a client the following:
 Nothing is final until version 1 is declared stable. From that declaration on:
 
 - **Unknown members are read as Section 3.3 says.**
-- **The identity document and the signed statements match their formats exactly.** The signed statements are the prekey statement, the pass, and the two revocation statements. A new format needs a new tag. Each namespace is versioned on its own.
+- **The identity document and the signed statements match their formats exactly.** The signed statements are the prekey statement, the certificate, the pass, and the two revocation statements. A new format needs a new tag.
 - **A new member is optional.**
 - **A server MAY add a route.** Section 11.2 says how a client reads a route that a server does not offer.
 - **Versions (Section 11.17).** A client names its version on every request. A server says when it stops accepting a version:
@@ -1552,26 +1490,26 @@ Nothing is final until version 1 is declared stable. From that declaration on:
   - with a `Sunset` on every answer to a version that the server will stop accepting;
   - with `410 client_version_unsupported` when the server has stopped accepting that version.
 - **Between a client and a server, compatibility runs one way.** A server accepts every version that its policy has not retired, older versions included. A client needs a server that implements the version the client names: nothing in this specification makes a newer client work with an older server.
-- **Between two mailboxes, compatibility runs both ways inside a major.** A client reads what a client of an older or a newer minor sends: the envelope's new members are optional, and a sender whose key type the recipient's client may lack writes only where Section 7 lets it.
+- **Between two mailboxes, compatibility runs both ways inside a major.** A client reads what a client of an older or a newer minor sends: the envelope's new members are optional.
 - **Features outside version 1.0.** Every feature that a server offers outside version 1.0 is a capability that the server lists in the server's document (Section 11.18). A client uses such a feature of a server only where that server lists the capability. A check that a client makes at a party other than the client's server, named in the client's own configuration, is not a feature of a server, and needs no capability. `latest_version` enables no feature.
 - **`dromas-revoke-v1` stays valid permanently.** A revocation signed in advance therefore keeps working.
-- **A new identity key type is an addition inside v1.** The identity document has one form for every type (Section 4.1), so a type defined later needs no new tag. A new identity key type is optional. A mailbox declares such a type once its client verifies the type (Section 7).
-- **A new prekey type is an addition inside v1 in the same way (Section 6).**
+- **A new identity key type is an addition inside v1.** The identity document has one form for every type (Section 4.1), so a type defined later needs no new tag. Such a type is OPTIONAL for clients and for servers, and ML-DSA-87 stays a type that every client verifies.
+- **The version that defines such a type adds with it an optional member, by which a mailbox declares the identity key types that its client verifies.** A mailbox declares it in its registration and its renewals, and a lookup's answer serves it beside the prekey statement (Sections 11.7 to 11.9). A mailbox whose lookup's answer has no such member verifies ML-DSA-87 alone. A sender whose identity or working key is of a type defined later writes only to a mailbox that declares that type. The declaration steers senders and the server alone: a reader accepts or refuses a message by the types its own client verifies, never by the declaration (Section 12.3, check 4).
+- **A new prekey type is an addition inside v1 (Section 6).**
 
 What version 1 fixes, and how each fixed part can grow inside version 1:
 
 | Fixed | Grows by |
 |---|---|
-| The identity document and the signed statements, byte for byte (Sections 4.1, 6, 8, 10) | a new format under a new tag; a new identity or prekey key type |
-| A certificate's type, key id, principal and one form, with no critical option or extension; its validity, a window checked at the verifier, whose longest is each server's own (Sections 5.2, 11.18) | a new certificate format under a new key id |
-| The two signer forms, their ranks, and the order `(c, p)` (Section 5) | nothing |
-| The namespaces, `dromas-<purpose>-v1:<address>` | a new purpose |
-| A signature's form and its bound (Section 3.2) | a new key type, which raises the bound if its signatures are longer |
-| The plaintext: the envelope, the signature block, the padding (Section 9) | the envelope's optional members; `v` changes only for a breaking change |
+| The identity document and the signed statements, byte for byte (Sections 4.1, 6, 7, 8, 10) | a new format under a new tag; a new identity or prekey key type |
+| A certificate's validity, a window checked at the verifier, whose longest is each server's own (Sections 7, 11.18) | nothing |
+| The two signer forms, their ranks, how a signed object names its signer, and the order `(c, p)` (Section 5) | nothing |
+| ML-DSA-87's signature: pure, with the empty context string, of exactly 4,627 bytes (Section 3.2) | a new identity key type, with its own signature and its own length; ML-DSA-87 stays |
+| The plaintext: the envelope, the signature, the padding (Section 9) | the envelope's optional members; `v` changes only for a breaking change |
 | JSON as Section 3.3 reads it; a byte member's one encoding; a message's ciphertext as a send's body | nothing |
 | The largest ciphertext, 16 MiB (Section 11.10) | a new version of the protocol |
 | The routes, methods, statuses, codes and members (`api/openapi.yaml`) | a route; an optional member; a code, which a client that does not know the code reads by the answer's status |
-| The pass's scheme and its three parameters (Section 8) | a new scheme |
+| The pass's scheme and its four parameters (Section 8) | a new scheme |
 | An error's `type` (Section 11.3); the link (Section 4.3) | a new code |
 
 ## 15. Security considerations
@@ -1581,10 +1519,10 @@ This table gives each security property, the party that the property holds again
 | Property | Against whom | Holds while | Rests on |
 |---|---|---|---|
 | Confidentiality of a message's content | a party that holds the ciphertext, the server included, and that party with a quantum computer later (Section 15.10) | the prekey that the message is sealed to has not leaked (Section 15.5) | the confidentiality and integrity of the age v1 file format [age] with one `mlkem768x25519` stanza (Section 9.4), whose stanza is HPKE [RFC 9180] with the MLKEM768-X25519 KEM [draft-ietf-hpke-pq-03], the X-Wing construction [X-Wing] |
-| Confidentiality against a substituted prekey | an active attacker, the server included | the address reached the sender intact (Section 15.1), the mailbox's signing keys are not stolen (Section 15.5), and no quantum computer can forge a signature (Section 15.10). | EUF-CMA of the signer's key type under SSHSIG (Sections 3.2, 5, 6); second-preimage resistance of SHA-384 (Section 4.2) |
+| Confidentiality against a substituted prekey | an active attacker, the server included | the address reached the sender intact (Section 15.1), the mailbox's signing keys are not stolen (Section 15.5), and ML-DSA-87 is not broken (Section 15.10). | EUF-CMA of ML-DSA-87 [FIPS 204] (Sections 3.2, 5, 6); second-preimage resistance of SHA-384 (Section 4.2) |
 | Forward secrecy | a party that steals the mailbox's keys later | from the deletion of every prekey that the message could be encrypted to, which Section 15.3 bounds. | a client's real deletion of prekeys (Sections 12.4, 15.3); the first row |
-| Sender authentication | any party without the signer's private key, the server and the recipient included | the sender's signing keys are not stolen (Section 15.5), and no quantum computer can forge a signature (Section 15.10). | EUF-CMA of Ed25519 [BCJZ] and of ECDSA P-256, under SSHSIG and in a certificate's own signature (Sections 3.1, 3.2, 5.2); collision resistance of SHA-512 (Section 3.2), and of SHA-256 for a security key's signature (Section 3.2); second-preimage resistance of SHA-384 (Section 4.2); sign-then-encrypt [ADR] |
-| Recipient binding (no surreptitious forwarding) | a recipient that forwards a signed message to a third mailbox as a message from the sender | sender authentication holds | the namespace and `to`, both inside the signature (Sections 9.2, 15.4; Section 12.3, checks 5 and 6) [Davis] [ADR] |
+| Sender authentication | any party without the signer's private key, the server and the recipient included | the sender's signing keys are not stolen (Section 15.5), and ML-DSA-87 is not broken (Section 15.10). | SUF-CMA of ML-DSA-87 [FIPS 204], on a message, a statement and a certificate (Sections 3.1, 3.2, 7); second-preimage resistance of SHA-384 (Section 4.2); sign-then-encrypt [ADR] |
+| Recipient binding (no surreptitious forwarding) | a recipient that forwards a signed message to a third mailbox as a message from the sender | sender authentication holds | `to`, inside the signed line (Sections 9.1, 15.4; Section 12.3, checks 5 and 6) [Davis] [ADR] |
 | Key-compromise impersonation resistance | a party that holds the mailbox's stolen prekey | sender authentication holds | the signature, by a key apart from the prekey (Section 15.4) [ADR] |
 | Replay and duplicates | the server | the mailbox runs in one place, and keeps its replay set (Section 15.9). | checks 6, 8 and 9 (Section 12.3), with `sent_at` and `msg_id` inside the signature |
 
@@ -1662,15 +1600,14 @@ Dromas protects a message's content from everyone but the message's recipient. D
 ### 15.4. Sender authentication
 
 - **Each message carries the sender's signature inside the encryption.** The signature is by the sender's identity, or by a working key that the identity certified, and the recipient verifies the signature. The signature resists key-compromise impersonation, so a leaked prekey lets nobody forge a sender to the prekey's mailbox [ADR].
-- **The signature is bound to the recipient by the namespace and by the envelope's `to`.** So a recipient cannot forward a signed message to a third mailbox as a message from the sender. That forwarding is the known flaw of signing before encrypting [Davis]. The sender's signature names the recipient, the encrypted plaintext names the sender, and the reader refuses a name that does not match [ADR].
+- **The signature is bound to the recipient by the envelope's `to`, inside the signed line.** So a recipient cannot forward a signed message to a third mailbox as a message from the sender. That forwarding is the known flaw of signing before encrypting [Davis]. The sender's signature names the recipient, the encrypted plaintext names the sender, and the reader refuses a name that does not match [ADR].
 - **The signature is not deniable toward a recipient.** A recipient can show anyone what a sender signed. That is both an audit trail for programs that act on messages and a privacy cost. The server keeps no message signature, and can prove nothing about who sent what.
 - **A message that a mailbox cannot decrypt has no sender at all.** The server keeps no sender (Section 13). So a mailbox restored without its prekeys cannot learn whom to ask to send the message again.
 - **A reader decrypts before it verifies.** Until the signature is checked, the reader handles bytes that nobody vouched for: first age's, then the envelope's. By design, age accepts files from anyone, and a reader acks a refused message whatever the reason for the refusal, so neither the server nor the sender learns which check failed. The one exception is check 7's read of a sender's revocations, which tells the server which senders the reader has verified (Section 15.8). Each part of the plaintext has one place, and nothing is searched for (Section 9.2).
-- **A security key's signature proves that its authenticator claimed a user was present, and nothing more (Section 3.2).** The key and its signatures carry no attestation (`PROTOCOL.u2f`), so a verifier has no evidence that an authenticator holds the key at all: a key in software makes the same signatures. A verifier reads neither the counter nor any flag but user presence. The cost of the rule: a security key enrolled to sign without a touch (`ssh-keygen -O no-touch-required`) cannot be an identity, since each of its signatures lacks the flag.
-- **A security key's point may also be a working key of the security key's plain type.** A certified key is compared with the identity key byte for byte (Section 5.2), and the two wire keys differ in their type, so an `sk-ssh-ed25519@openssh.com` identity can certify the `ssh-ed25519` key of its own point, and an `sk-ecdsa-sha2-nistp256@openssh.com` identity the `ecdsa-sha2-nistp256` key of its own point. The two types sign different bytes (Section 3.2).
-- **A verifier accepts both (r, s) and (r, n − s) as a P-256 signature, and nothing depends on a signature having one set of bytes (Section 3.2).** A message's id is the ciphertext's hash, and a send names a prekey statement by the hash of the statement alone (Section 11.10).
+- **No party without the signing key turns one signature into another.** ML-DSA is designed so that such a party cannot make any new valid signature, even of bytes that the signer has signed (SUF-CMA, FIPS 204 Section 3.1), and a signature has one length (Section 3.2). A signer's own two signatures of the same bytes differ (Section 3.2), so nothing depends on a signature having one set of bytes: a message's id is the ciphertext's hash, and a send names a prekey statement by the hash of the statement alone (Section 11.10).
 - **Encryption with age to a public key authenticates nobody.** Only the signature inside makes a message the sender's. The padding after the signature is unsigned, and is never read.
 - **A malformed identity document is evidence of tampering, and so is an identity document that does not hash to the address.** A well-formed identity document of a key type that a reader does not verify is not evidence of tampering (Section 4.1).
+- **A reader refuses as `unsupported_key_type` every message from a sender of a type that its client does not verify (Section 14).** So a sender of a type defined later writes only to a mailbox that has declared that type, and the declaration has to exist before such a sender writes.
 - **A refusal blocks no sender, because the sender may not have written the message.** A forgery may be the operator framing the sender. A message under a revoked certificate may be a thief's, and the thief's signature verifies.
 
 - **A group is what each member's message says it is.** A sender can write a different `group` in each member's message, and each member sees only the message sealed to that member. No member can check another member's message. A message proves only that its sender sent it to that member.
@@ -1686,15 +1623,12 @@ Dromas protects a message's content from everyone but the message's recipient. D
 - **A registration needs the identity to choose the key, and needs the holder of the signer's key to be present.** The signer shows that the identity chose the key. A pass at most an hour old shows that the holder is present. Only a party that has the identity key, or a working key under a certificate of that identity, can register that identity. A party that finds a leaked prekey statement cannot register the statement (Section 11.7, step 7).
 - **A revocation of certificates does not cover the identity's own signature (Section 10.2).** Refusing the identity's signature would stop no thief, because the party that has the identity key makes a certificate above any revocation just as easily. A revocation of certificates answers a stolen working key, and for that purpose needs nothing of the identity's signatures.
 - **If the identity key is lost, only a revocation record made in advance can revoke the address (Section 12.5).** Without such a record, the address stops accepting messages once its prekey ends, and the address's correspondents are told the new address out of band. Anyone who has such a record can revoke the address, and a revocation of an address is permanent.
-- **SSHSIG does not sign the signing-key field.** So a signature can be carried under any certificate of the key that made the signature.
-- **A prekey statement signs the rank of the prekey statement's signer (Section 6).** So a verifier refuses a prekey statement carried under a certificate of another rank. So an older prekey statement cannot stand above a sender's latest `(c, p)` under a later certificate of the same key. The same prekey statement cannot pass a revocation of certificates that covers the certificate that the working key signed under.
-- **A pass and a message sign no rank, so a certified key is never the identity key, and every certificate certifies a new working key (Section 5.2).** Without these rules:
-  - The identity's own signature on a pass or a message could be carried under a certificate of the identity key. That signature would then read as a working key's signature.
-  - A working key's signature on a pass or a message under a certificate of certificate serial s1 could be carried under a certificate of the same key at a higher certificate serial, s2. A verifier would then accept that signature past a revocation of certificates through s1.
+- **Every signature names its signer in what it signs (Section 5.2).** A prekey statement and a pass sign their signer's rank, and an envelope signed under a certificate signs that certificate. So no signature can be carried under another signer: an older prekey statement cannot stand above a sender's latest `(c, p)` under a later certificate of the same key, a signature under a revoked certificate cannot pass as one under a later certificate, and the identity's own signature never reads as a working key's.
+- **A certified key is never the identity key, and every certificate certifies a new working key (Section 7).** So a working key belongs to one certificate alone. A revocation of certificates through that certificate's serial ends every use of the key (Section 12.6), and a key stolen as a working key is never the identity, which only revoking the address answers (Section 12.4).
 - **A server counts the identity's acts apart from a working key's acts (Section 11.5).** So the holder of a stolen working key cannot stop the identity from revoking that key's certificate, or from renewing under a new certificate.
 - **A stolen working key signs messages that every reader accepts until the key's certificate ends, through any server, or until a reader sees a revocation of that certificate.**
   - A server accepts a prekey statement under a certificate that runs at most the server's maximum (Section 11.18).
-  - A reader accepts a certificate within the certificate's validity window, and only one that runs at most the protocol's maximum (Section 5.2). So a stolen working key signs for at most 45 days and the skew allowance after its certificate began, whatever a hostile server served the maker as its maximum.
+  - A reader accepts a certificate within the certificate's validity window, and only one that runs at most the protocol's maximum (Section 7). So a stolen working key signs for at most 45 days and the skew allowance after its certificate began, whatever a hostile server served the maker as its maximum.
   - A certificate that no server accepted signs messages while it lasts. Such a certificate can also register its address at a server that has forgotten the address.
   - A renewal under a new certificate ends the stolen key's passes and prekey statements at the server at once, and at every sender that has seen the new certificate. A renewal ends nothing at a reader.
   - A revocation of the stolen key's certificate ends the key wherever the revocation is seen (Section 12.6).
@@ -1720,7 +1654,7 @@ Dromas protects a message's content from everyone but the message's recipient. D
 - **A server can withhold a revocation from a peer that has never seen the revocation.** The server answers that it keeps no revocation, and nothing tells the peer otherwise. The lookup before every post narrows this risk in time, and no further, because a client keeps every revocation that the client was shown while the client's server answered truly. The client still keeps those revocations after that server stops answering truly. Only a revocation record from the mailbox's owner, handed over out of band, answers a server that hides a revocation record from the server's first answer.
 - **A mailbox checks revocations at its own server alone (Section 12.5).** Asking another server too, such as one running another implementation, would help against a server that withholds a revocation, but only if the revoked mailbox's owner and the reader both use that other server. This version defines no second server.
 - **This protocol sets no bound on how long a revocation can go unseen by a peer whose server hides the revocation.** The usual answer is key transparency: a verifiable map that clients check. This protocol lacks key transparency. Key transparency fits inside version 1 with nothing reserved: a client checks a verifiable map of revocations that the client's own configuration names, and a server cannot remove that check by listing no capability (Section 14). The map's proof of absence bounds the time a revocation goes unseen only if the revocation reached that map and a party other than the map's operator compares the map's signed heads.
-- **A verifier keeps a revocation of certificates permanently (Section 10.2), because no verifier can tell when the certificates that the revocation covers end.** A revocation through a revocation serial covers certificates that the verifier has never seen. A covered certificate can begin at any date up to `9999-12-31T23:59:59Z` and runs up to the protocol's maximum from that start (Section 5.2), so its end can come after any period for which a verifier keeps the revocation. The cost is one revocation of certificates for each address whose identity has revoked certificates.
+- **A verifier keeps a revocation of certificates permanently (Section 10.2), because no verifier can tell when the certificates that the revocation covers end.** A revocation through a revocation serial covers certificates that the verifier has never seen. A covered certificate can begin at any date up to `9999-12-31T23:59:59Z` and runs up to the protocol's maximum from that start (Section 7), so its end can come after any period for which a verifier keeps the revocation. The cost is one revocation of certificates for each address whose identity has revoked certificates.
 
 ### 15.7. Clocks
 
@@ -1728,7 +1662,7 @@ Dromas protects a message's content from everyone but the message's recipient. D
 - **A mailbox whose clock differs from its server's by more than 5 minutes, either way, is stopped at the first answer that its server dates, by the mailbox's own check of that `Date` (Section 12.1).** The mailbox is stopped before it fetches messages that it would judge by that clock, or prunes its replay set by that clock. The check is made at every answer, so a clock that moves while a kept pass still runs is stopped at the mailbox's next call. A server refuses such a mailbox too:
   - at a new pass (`401 pass_expired`), where the mailbox's clock is more than 5 minutes ahead, or 60 minutes or more behind;
   - if the mailbox's clock is more than the skew allowance ahead when the mailbox makes a certificate, when the server checks that certificate (`400 invalid_validity_period`).
-- **A certificate that a server accepts need not have begun at every reader.** A reader refuses a message under a certificate whose start is after the reader's clock (`invalid_signature`). The reader acks that message, and the message is lost. The maker of a certificate dates the certificate back by the skew allowance, and that covers this case (Section 5.2).
+- **A certificate that a server accepts need not have begun at every reader.** A reader refuses a message under a certificate whose start is after the reader's clock (`invalid_signature`). The reader acks that message, and the message is lost. The maker of a certificate dates the certificate back by the skew allowance, and that covers this case (Section 7).
 - **If two mailboxes check their server's `Date` (Section 12.1), and the server's `Date` is true, their two clocks are at most 10 minutes apart at each answer.** Each uses an answer only while its clock is within 5 minutes of the server's. A hostile server dates its answers as it likes, so the check gives no bound against it. A clock can move between two answers (see the cases this does not cover, below). A server alone bounds less: it accepts a pass from a mailbox whose clock is less than 60 minutes behind the server's clock, a new pass from a mailbox whose clock is up to 5 minutes ahead, and a kept pass, signed while that clock read slower, from a mailbox whose clock is less than 65 minutes ahead.
 - **What this does not cover.** A server checks a pass when the pass is first shown, and a server MAY remember the pass until the pass ends, at most 65 minutes (Section 8). A client checks its server's `Date` at each answer, and reads its own clock again for each check that it then makes. Three cases escape:
   - a client that does not check its server's `Date`, whose clock a server accepts passes from while it is up to 60 minutes behind;
@@ -1782,13 +1716,15 @@ Dromas protects a message's content from everyone but the message's recipient. D
 ### 15.10. Post-quantum
 
 - **Content is protected against harvest-now-decrypt-later, because every prekey is post-quantum.** Against a quantum computer, that protection rests on ML-KEM-768 and SHA3-256 [X-Wing].
-- **Future content, not only authenticity, rests on the classical signature until a mailbox uses a post-quantum signature type.** An active adversary with a quantum computer signs prekey statements in the mailbox's name, and senders encrypt to those prekey statements.
-- **Signatures are classical: Ed25519 or P-256, a security key's included.** A forgery needs a quantum computer at signing time. The transferable audit trail stays valid until such a computer exists. A post-quantum signature key would be added as an identity key type inside v1 (Section 14). A mailbox that moves to such a key gets a new address, because an address commits to one identity key (Section 4.2), and every peer has to learn the new address, as it learned the old one (Section 15.1).
+- **Every signature is ML-DSA-87:** every identity key and every working key (Section 3.1). ML-DSA-87 is the signature algorithm of NSA's CNSA 2.0 suite, which names "ML-DSA-87 [FIPS204] for signing" ([CNSA2-PKIX], Section 3), and is at NIST's security category 5 (FIPS 204 Table 1).
+- **Content is encrypted with ML-KEM-768, at category 3 [FIPS 203], so this protocol as a whole makes no claim to CNSA 2.0.**
+- **Against an active attacker, future content rests on the signature too.** An attacker that can forge an ML-DSA-87 signature signs prekey statements in a mailbox's name, with an `mlkem768x25519` recipient of the attacker's own, X25519 half included, and senders encrypt to those prekey statements. The X25519 half protects only ciphertext that a passive attacker records.
+- **There is no recovery key.** A break of ML-DSA-87 means every mailbox makes a new identity, and every peer learns the new address out of band, as it learned the old one (Section 15.1). The new identity is of another key type (Section 14). Every client verifies ML-DSA-87 (Section 4.1), so a protocol without it is a new version.
 - **The TLS connections are separate.** Each TLS connection is protected as its endpoints negotiate.
 
 ## 16. Test vectors
 
-`testdata/vectors/` has the conformance vectors: scenarios, each one file or the files that share one name, and the fixtures that scenarios share, such as mailboxes A, B, and C. `testdata/vectors/README.md` gives each scenario's expected outcome, describes the vectors' format, and says how each vector is checked. A conforming client meets every vector of the parts it implements. The crypto and container vectors are checked by `age`, `head`, `sed`, `ssh-keygen`, and `openssl`, which are tools written outside this project. The keys of the crypto and container vectors are published test keys. No stock tool signs as a security key without one, so this project's code makes the vectors of the two security-key types, and `ssh-keygen` checks them.
+`testdata/vectors/` has the conformance vectors: scenarios, each one file or the files that share one name, and the fixtures that scenarios share, such as mailboxes A, B, and C. `testdata/vectors/README.md` gives each scenario's expected outcome, describes the vectors' format, and says how each vector is checked. A conforming client meets every vector of the parts it implements. The crypto and container vectors are checked by `age`, `openssl` and other tools written outside this project. The keys of the crypto and container vectors are published test keys. The vectors' signatures are made with the deterministic variant of ML-DSA (FIPS 204 Section 3.4), so that a vector made again has the same bytes; a verifier verifies them as it verifies a hedged signature (Section 3.2).
 
 <!-- vale off -->
 ## 17. References
@@ -1798,41 +1734,38 @@ Dromas protects a message's content from everyone but the message's recipient. D
 - **[age]** C2SP, "age", v1.1.0, read 2026-11-02, <https://c2sp.org/age@v1.1.0>.
 - **[BIP 173]** Wuille, P. and G. Maxwell, "Base32 address format for native v0-16 witness outputs", BIP 173, March 2017, <https://github.com/bitcoin/bips/blob/master/bip-0173.mediawiki>.
 - **[draft-ietf-hpke-pq-03]** Barnes, R. and D. Connolly, "Post-Quantum and Post-Quantum/Traditional Hybrid Algorithms for HPKE", Work in Progress, Internet-Draft, draft-ietf-hpke-pq-03, 6 November 2025, <https://datatracker.ietf.org/doc/html/draft-ietf-hpke-pq-03>.
-- **[draft-ietf-sshm-cert-03]** Miller, D., "SSH Certificate Format", Work in Progress, Internet-Draft, draft-ietf-sshm-cert-03, 17 November 2026, <https://datatracker.ietf.org/doc/html/draft-ietf-sshm-cert-03>.
 - **[FIPS 180-4]** National Institute of Standards and Technology, "Secure Hash Standard (SHS)", FIPS PUB 180-4, DOI 10.6028/NIST.FIPS.180-4, August 2015, <https://csrc.nist.gov/pubs/fips/180-4/upd1/final>.
-- **[FIPS 186-5]** National Institute of Standards and Technology, "Digital Signature Standard (DSS)", FIPS PUB 186-5, DOI 10.6028/NIST.FIPS.186-5, February 2023, <https://csrc.nist.gov/pubs/fips/186-5/final>.
-- **[PROTOCOL.sshsig]** OpenSSH, "PROTOCOL.sshsig", OpenSSH 10.6p1, <https://github.com/openssh/openssh-portable/blob/V_10_6_P1/PROTOCOL.sshsig>.
+- **[FIPS 204]** National Institute of Standards and Technology, "Module-Lattice-Based Digital Signature Standard", FIPS PUB 204, DOI 10.6028/NIST.FIPS.204, August 2024, <https://csrc.nist.gov/pubs/fips/204/final>.
 - **[RFC 1123]** Braden, R., Ed., "Requirements for Internet Hosts - Application and Support", RFC 1123, DOI 10.17487/RFC1123, October 1989, <https://www.rfc-editor.org/info/rfc1123/>.
 - **[RFC 2119]** Bradner, S., "Key words for use in RFCs to Indicate Requirement Levels", RFC 2119, DOI 10.17487/RFC2119, March 1997, <https://www.rfc-editor.org/info/rfc2119/>.
 - **[RFC 3339]** Klyne, G. and C. Newman, "Date and Time on the Internet: Timestamps", RFC 3339, DOI 10.17487/RFC3339, July 2002, <https://www.rfc-editor.org/info/rfc3339/>.
 - **[RFC 3986]** Berners-Lee, T., Fielding, R., and L. Masinter, "Uniform Resource Identifier (URI): Generic Syntax", RFC 3986, DOI 10.17487/RFC3986, January 2005, <https://www.rfc-editor.org/info/rfc3986/>.
 - **[RFC 4151]** Kindberg, T. and S. Hawke, "The 'tag' URI Scheme", RFC 4151, DOI 10.17487/RFC4151, October 2005, <https://www.rfc-editor.org/info/rfc4151/>.
-- **[RFC 4251]** Ylonen, T. and C. Lonvick, Ed., "The Secure Shell (SSH) Protocol Architecture", RFC 4251, DOI 10.17487/RFC4251, January 2006, <https://www.rfc-editor.org/info/rfc4251/>.
-- **[RFC 4253]** Ylonen, T. and C. Lonvick, Ed., "The Secure Shell (SSH) Transport Layer Protocol", RFC 4253, DOI 10.17487/RFC4253, January 2006, <https://www.rfc-editor.org/info/rfc4253/>.
 - **[RFC 4648]** Josefsson, S., "The Base16, Base32, and Base64 Data Encodings", RFC 4648, DOI 10.17487/RFC4648, October 2006, <https://www.rfc-editor.org/info/rfc4648/>.
 - **[RFC 5234]** Crocker, D., Ed. and P. Overell, "Augmented BNF for Syntax Specifications: ABNF", RFC 5234, DOI 10.17487/RFC5234, January 2008, <https://www.rfc-editor.org/info/rfc5234/>.
-- **[RFC 5656]** Stebila, D. and J. Green, "Elliptic Curve Algorithm Integration in the Secure Shell Transport Layer", RFC 5656, DOI 10.17487/RFC5656, December 2009, <https://www.rfc-editor.org/info/rfc5656/>.
+- **[RFC 5280]** Cooper, D., Santesson, S., Farrell, S., Boeyen, S., Housley, R., and W. Polk, "Internet X.509 Public Key Infrastructure Certificate and Certificate Revocation List (CRL) Profile", RFC 5280, DOI 10.17487/RFC5280, May 2008, <https://www.rfc-editor.org/info/rfc5280/>.
 - **[RFC 6585]** Nottingham, M. and R. Fielding, "Additional HTTP Status Codes", RFC 6585, DOI 10.17487/RFC6585, April 2012, <https://www.rfc-editor.org/info/rfc6585/>.
 - **[RFC 7405]** Kyzivat, P., "Case-Sensitive String Support in ABNF", RFC 7405, DOI 10.17487/RFC7405, December 2014, <https://www.rfc-editor.org/info/rfc7405/>.
 - **[RFC 7493]** Bray, T., Ed., "The I-JSON Message Format", RFC 7493, DOI 10.17487/RFC7493, March 2015, <https://www.rfc-editor.org/info/rfc7493/>.
-- **[RFC 8032]** Josefsson, S. and I. Liusvaara, "Edwards-Curve Digital Signature Algorithm (EdDSA)", RFC 8032, DOI 10.17487/RFC8032, January 2017, <https://www.rfc-editor.org/info/rfc8032/>.
 - **[RFC 8174]** Leiba, B., "Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words", RFC 8174, DOI 10.17487/RFC8174, May 2017, <https://www.rfc-editor.org/info/rfc8174/>.
 - **[RFC 8259]** Bray, T., Ed., "The JavaScript Object Notation (JSON) Data Interchange Format", RFC 8259, DOI 10.17487/RFC8259, December 2017, <https://www.rfc-editor.org/info/rfc8259/>.
 - **[RFC 8594]** Wilde, E., "The Sunset HTTP Header Field", RFC 8594, DOI 10.17487/RFC8594, May 2019, <https://www.rfc-editor.org/info/rfc8594/>.
-- **[RFC 8709]** Harris, B. and L. Velvindron, "Ed25519 and Ed448 Public Key Algorithms for the Secure Shell (SSH) Protocol", RFC 8709, DOI 10.17487/RFC8709, February 2020, <https://www.rfc-editor.org/info/rfc8709/>.
 - **[RFC 9110]** Fielding, R., Ed., Nottingham, M., Ed., and J. Reschke, Ed., "HTTP Semantics", RFC 9110, DOI 10.17487/RFC9110, June 2022, <https://www.rfc-editor.org/info/rfc9110/>.
 - **[RFC 9111]** Fielding, R., Ed., Nottingham, M., Ed., and J. Reschke, Ed., "HTTP Caching", RFC 9111, DOI 10.17487/RFC9111, June 2022, <https://www.rfc-editor.org/info/rfc9111/>.
 - **[RFC 9457]** Nottingham, M., Wilde, E., and S. Dalal, "Problem Details for HTTP APIs", RFC 9457, DOI 10.17487/RFC9457, July 2023, <https://www.rfc-editor.org/info/rfc9457/>.
 - **[RFC 9562]** Davis, K., Peabody, B., and P. Leach, "Universally Unique IDentifiers (UUIDs)", RFC 9562, DOI 10.17487/RFC9562, May 2024, <https://www.rfc-editor.org/info/rfc9562/>.
 - **[RFC 9745]** Dalal, S. and E. Wilde, "The Deprecation HTTP Response Header Field", RFC 9745, DOI 10.17487/RFC9745, March 2025, <https://www.rfc-editor.org/info/rfc9745/>.
+- **[RFC 9881]** Massimo, J., Kampanakis, P., Turner, S., and B. E. Westerbaan, "Internet X.509 Public Key Infrastructure -- Algorithm Identifiers for the Module-Lattice-Based Digital Signature Algorithm (ML-DSA)", RFC 9881, DOI 10.17487/RFC9881, October 2025, <https://www.rfc-editor.org/info/rfc9881/>.
 
 ### 17.2. Informative References
 
 - **[ADR]** An, J. H., Dodis, Y., and T. Rabin, "On the Security of Joint Signature and Encryption", EUROCRYPT 2002, LNCS 2332, <https://cims.nyu.edu/~dodis/ps/signcrypt.pdf>.
 - **[AEP-158]** API Enhancement Proposals, "Pagination", AEP-158, <https://aep.dev/158/>.
 - **[AEP-193]** API Enhancement Proposals, "Errors", AEP-193, <https://aep.dev/193/>.
-- **[BCJZ]** Brendel, J., Cremers, C., Jackson, D., and M. Zhao, "The Provable Security of Ed25519: Theory and Practice", IEEE S&P 2021, <https://dennis-jackson.uk/assets/pdfs/ed25519.pdf>.
+- **[CNSA2-PKIX]** Jenkins, M., "Commercial National Security Algorithm (CNSA) Suite 2.0 Profile for Certificates and Certificate Revocation Lists", Work in Progress, Internet-Draft, draft-jenkins-cnsa2-pkix-profile-08, 2 December 2026, <https://datatracker.ietf.org/doc/html/draft-jenkins-cnsa2-pkix-profile-08>.
 - **[Davis]** Davis, D., "Defective Sign & Encrypt in S/MIME, PKCS#7, MOSS, PEM, PGP, and XML", USENIX Annual Technical Conference 2001, <https://www.usenix.org/legacy/publications/library/proceedings/usenix01/full_papers/davis/davis.pdf>.
+- **[FIPS 203]** National Institute of Standards and Technology, "Module-Lattice-Based Key-Encapsulation Mechanism Standard", FIPS PUB 203, DOI 10.6028/NIST.FIPS.203, August 2024, <https://csrc.nist.gov/pubs/fips/203/final>.
+- **[RFC 5958]** Turner, S., "Asymmetric Key Packages", RFC 5958, DOI 10.17487/RFC5958, August 2010, <https://www.rfc-editor.org/info/rfc5958/>.
 - **[RFC 6648]** Saint-Andre, P., Crocker, D., and M. Nottingham, "Deprecating the "X-" Prefix and Similar Constructs in Application Protocols", RFC 6648, DOI 10.17487/RFC6648, June 2012, <https://www.rfc-editor.org/info/rfc6648/>.
 - **[RFC 7457]** Sheffer, Y., Holz, R., and P. Saint-Andre, "Summarizing Known Attacks on Transport Layer Security (TLS) and Datagram TLS (DTLS)", RFC 7457, DOI 10.17487/RFC7457, February 2015, <https://www.rfc-editor.org/info/rfc7457/>.
 - **[RFC 8555]** Barnes, R., Hoffman-Andrews, J., McCarney, D., and J. Kasten, "Automatic Certificate Management Environment (ACME)", RFC 8555, DOI 10.17487/RFC8555, March 2019, <https://www.rfc-editor.org/info/rfc8555/>.
@@ -1843,36 +1776,15 @@ Dromas protects a message's content from everyone but the message's recipient. D
 - **[X-Wing]** Barbosa, M., Connolly, D., Duarte, J. D., Kaiser, A., Schwabe, P., Varner, K., and B. Westerbaan, "X-Wing: The Hybrid KEM You've Been Looking For", IACR Communications in Cryptology 1(1), 2024, DOI 10.62056/a3qj89n4e, <https://doi.org/10.62056/a3qj89n4e>.
 
 <!-- vale on -->
-## Appendix A. Where `ssh-keygen` differs (informative)
+## Appendix A. Where OpenSSL differs (informative)
 
-`ssh-keygen -Y verify` checks a signature, but does not define one. So a client built on the tool checks a signature against Section 3.2 itself. Acceptance by the stock tools is not sufficient: a message that `age` decrypts and whose signature `ssh-keygen -Y verify` accepts is not thereby a message that a reader accepts, because a reader makes every check of Sections 3.2 and 12.3. `ssh-keygen -Y verify` accepts these forms, which Section 3.2 refuses:
+`openssl pkeyutl -verify` checks an ML-DSA signature, but does not define a signature of this protocol. Acceptance by the stock tools is not sufficient: a message that `age` decrypts and whose signature `openssl pkeyutl -verify` accepts is not thereby a message that a reader accepts, because a reader makes every check of Sections 3.2, 4.1, 5.4 and 12.3. OpenSSL 4.1.0 accepts these, which this protocol refuses:
 
-- a BEGIN line ending in CRLF;
-- whitespace anywhere in the base64;
-- other line lengths;
-- a NUL before the final LF;
-- anything after the END line;
-- version 0;
-- `sha256`;
-- a non-empty reserved field;
-- a string that ends in a NUL and that no signature covers;
-- an ECDSA number with leading zero bytes, up to 2,049 bytes in all.
+- **A key of another algorithm.** The tool verifies under whatever algorithm the key names, ML-DSA-44 and ML-DSA-65 among them. So a client built on the tool checks that the bytes after an identity document's tag line, and a certificate's working key, are `mldsa87-spki` (Section 4.1).
+- **Bytes after the SubjectPublicKeyInfo.** The tool reads a DER key file and ignores bytes after its SubjectPublicKeyInfo. So such a client checks a document's length itself.
+- **A key in PEM.** The tool reads a key in PEM as well as in DER. A document and a certificate carry DER alone.
 
-The tool's builds also differ from Sections 3.2 and 4.1:
-
-- **An Ed25519 signature's R.** OpenSSH's own Ed25519 from 10.6p1, libsodium's, used where libcrypto has none, refuses the neutral R. That Ed25519 accepts R with a point of order 2 or 4 added, and refuses R with a point of order 8 added.
-- **An Ed25519 signature's S.** `ssh-keygen` accepts S + L before 10.3p1 on OpenSSL's Ed25519, and before 10.4p1 on its own Ed25519.
-- **An Ed25519 key.** OpenSSH before 10.6p1 accepts small-order and non-canonical keys. So a client checks Ed25519 keys itself.
-- **A P-256 key's coordinates.** OpenSSH up to 10.2p1 refuses a coordinate of 128 bits or fewer, or of n − 1 or more. OpenSSH from 10.3p1 accepts such a coordinate.
-- **A P-256 key at all.** OpenSSH built without OpenSSL reads no P-256 key, `sk-ecdsa-sha2-nistp256@openssh.com` included. So a client built on such an OpenSSH does not verify every type that Section 4.1 defines.
-- **A security key at all.** OpenSSH built without security-key support (`--disable-security-key`) reads neither security-key type. So a client built on such an OpenSSH does not verify every type that Section 4.1 defines.
-- **A security key's signature.** `ssh-keygen -Y verify` accepts flags without user presence, and accepts a `webauthn-sk-ecdsa-sha2-nistp256@openssh.com` signature for an `sk-ecdsa-sha2-nistp256@openssh.com` key, in an SSHSIG and on a certificate. So a client built on the tool reads the signature's type and flags itself.
-- **Certificates.** `ssh-keygen -Y verify` accepts a certificate with a second principal, a critical option, extensions out of order or given twice, or a validity of `forever`. The tool checks no key id, and knows a serial only through a revocation list. So a client built on the tool reads those fields from the certificate itself.
-
-Go's libraries also differ from Section 4.1:
-
-- **An Ed25519 key.** `crypto/ed25519` accepts small-order and non-canonical keys. So a client on that library checks Ed25519 keys itself.
-- **A P-256 key's coordinates.** `golang.org/x/crypto/ssh` accepts a coordinate of 128 bits or fewer, or of n − 1 or more.
+The tool checks none of the protocol's own rules: a tag line, an address, a rank, a certificate's window, or a revocation.
 
 ## Appendix B. Collected ABNF
 
@@ -1903,74 +1815,59 @@ bech32-char                = "0" / %x32-39 / %x61 / %x63-68 / %x6A-6E / %x70-7A
 bech32-hrp-char            = %x21-40 / %x5B-7E   ; printable ASCII but A-Z
 BWS                        = <BWS, see [RFC 9110], Section 5.6.3>
 capability-name            = %x61-7A *63( %x61-7A / DIGIT / "_" )
+certificate-statement      = %s"dromas-cert-v1" LF address LF serial LF time LF time LF
+                             base64-nonempty LF
 content-range-206          = "bytes" SP range-number "-" range-number "/" range-number
 dns-char                   = %x61-7A / DIGIT
 dns-label                  = dns-char [ *61( dns-char / "-" ) dns-char ]
 dns-name                   = dns-label *( "." dns-label )   ; at most 253 characters
-domain                     = domain-label 1*( "." domain-label )
-domain-label               = ( ALPHA / DIGIT ) [ *61( ALPHA / DIGIT / "-" ) ( ALPHA / DIGIT ) ]
 envelope-line              = 1*( %x00-09 / %x0B-FF ) LF   ; the envelope (Section 9.1)
 full-date                  = <full-date, see [RFC 3339], Section 5.6>
-identity-document          = %s"dromas-v1" LF key-type SP base64-nonempty LF
+identity-document          = %s"dromas-v1" LF spki
 implementation-text        = 1*128%x21-7E
 IPv6address                = <IPv6address, see [RFC 3986], Section 3.2.2>
-key-name                   = 1*( %x21-2B / %x2D-3F / %x41-7E )   ; printable ASCII, no "," or "@"
-key-type                   = key-name [ "@" domain ]   ; at most 64 characters
 lowhexdig                  = DIGIT / %x61-66   ; HEXDIG in lowercase
 message-id                 = 64lowhexdig
+mldsa87-signature          = 4627OCTET
+mldsa87-spki               = %x30.82.0A.32.30.0B.06.09.60.86.48.01.65.03.04.03.13
+                             %x03.82.0A.21.00 2592OCTET
 msg-id                     = 8lowhexdig "-" 4lowhexdig "-" 4lowhexdig "-" 4lowhexdig "-"
                              12lowhexdig   ; the UUID of [RFC 9562], Section 4, in lowercase
-msg-namespace              = %s"dromas-msg-v1:" address
 not-after-param            = "not_after" BWS "=" BWS DQUOTE time DQUOTE
+other-spki                 = <a DER SEQUENCE of an AlgorithmIdentifier and a BIT STRING whose OID is not id-ml-dsa-87, see [RFC 5280], Section 4.1.2.7>
 OWS                        = <OWS, see [RFC 9110], Section 5.6.3>
 padding                    = *"."   ; Section 9.3
 pass-authorization         = %s"dromas-pass" SP
                              %s"address=" DQUOTE address DQUOTE "," SP
+                             %s"rank=" DQUOTE rank DQUOTE "," SP
                              %s"not_after=" DQUOTE time DQUOTE "," SP
                              %s"signature=" DQUOTE base64-nonempty DQUOTE
 pass-credentials           = pass-scheme 1*SP [ pass-gap ] pass-params [ pass-gap ]
 pass-gap                   = 1*( OWS "," ) OWS   ; empty list elements skipped
-pass-namespace             = %s"dromas-pass-v1:" address
-pass-params                = address-param pass-gap not-after-param pass-gap signature-param
-                             / address-param pass-gap signature-param pass-gap not-after-param
-                             / not-after-param pass-gap address-param pass-gap signature-param
-                             / not-after-param pass-gap signature-param pass-gap address-param
-                             / signature-param pass-gap address-param pass-gap not-after-param
-                             / signature-param pass-gap not-after-param pass-gap address-param
+pass-param                 = address-param / rank-param / not-after-param / signature-param
+pass-params                = pass-param 3( pass-gap pass-param )
 pass-scheme                = "dromas-pass"
-pass-statement             = %s"dromas-pass-v1" LF address LF server-name LF time LF
-plaintext                  = envelope-line ssh-signature padding
+pass-statement             = %s"dromas-pass-v1" LF address LF rank LF server-name LF time LF
+plaintext                  = envelope-line signature padding
 policy-version             = version-number "." version-number
-prekey-namespace           = %s"dromas-prekey-v1:" address
 prekey-statement           = %s"dromas-prekey-v1" LF address LF rank LF serial LF
                              age-recipient LF time LF
 range-asked                = "bytes=" 1*DIGIT "-"
 range-number               = "0" / %x31-39 *DIGIT   ; no leading zero
 rank                       = "0" / serial
+rank-param                 = "rank" BWS "=" BWS ( rank / DQUOTE rank DQUOTE )
 revocation-of-address      = %s"dromas-revoke-v1" LF address LF
 revocation-of-certificates = %s"dromas-revoke-certs-v1" LF address LF serial LF
-revoke-certs-namespace     = %s"dromas-revoke-certs-v1:" address
-revoke-namespace           = %s"dromas-revoke-v1:" address
 serial                     = %x31-39 *15DIGIT   ; no leading zero
 server-host                = dns-name / "[" IPv6address "]"   ; in lowercase
 server-name                = server-host [ ":" server-port ]
 server-port                = %x31-39 *4DIGIT   ; no leading zero, at most 65535,
-                                                 ; and neither 80 nor 443
-signature-even             = signature-groups LF
-signature-groups           = *16( 4base64-char ) ( 4base64-char / base64-final )
-signature-line             = 70base64-char LF
-signature-odd              = 68base64-char
-                             ( 2base64-char LF 2base64-char [ signature-groups ]
-                             / 2base64-char LF base64-char-by-4 "="
-                             / base64-char base64-char-by-16 LF "==" ) LF
-                             ; a group of 4 split across the last two lines
+                                               ; and neither 80 nor 443
+signature                  = mldsa87-signature   ; the signer's key type's (Section 3.2);
+                                                 ; a type defined later adds its own
 signature-param            = "signature" BWS "=" BWS
                              ( base64-token / DQUOTE base64-nonempty DQUOTE )
-signature-text             = *( 2signature-line ) ( signature-even / signature-odd )
-                             ; two lines of 70 hold 35 groups of 4
-ssh-signature              = %s"-----BEGIN SSH SIGNATURE-----" LF
-                             signature-text
-                             %s"-----END SSH SIGNATURE-----" LF
+spki                       = mldsa87-spki / other-spki
 statement-hash             = 64lowhexdig
 time                       = full-date %s"T" time-hour ":" time-minute ":" time-sec %s"Z"
 time-hour                  = <time-hour, see [RFC 3339], Section 5.6>

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"github.com/dromas-dev/dromas-client/protocol"
 	"io"
 	"os"
 	"path/filepath"
@@ -37,6 +38,23 @@ func configFor(t *testing.T, dir string) string {
 
 // cleanEnv leaves a test no config but what it writes: a home of its own, and none
 // of the variables that name one.
+// sameRevocation reports whether got and want are the same revocation record
+// line, but for the signature on the revocation of the address, which is
+// hedged and so new each time it is made (PROTOCOL.md §3.2): got's verifies.
+func sameRevocation(got, want []byte) bool {
+	var g, w protocol.Revocations
+	if protocol.Unmarshal(got, &g) != nil || protocol.Unmarshal(want, &w) != nil || len(got) != len(want) {
+		return false
+	}
+	if _, err := protocol.VerifyRevocation(protocol.AddressOf(g.Identity), g.Identity, g.Revocation); err != nil {
+		return false
+	}
+	g.Revocation, w.Revocation = nil, nil
+	gl, _ := json.Marshal(g)
+	wl, _ := json.Marshal(w)
+	return bytes.Equal(gl, wl)
+}
+
 func cleanEnv(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
@@ -44,7 +62,7 @@ func cleanEnv(t *testing.T) string {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
 	for _, v := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "DROMAS_CONFIG", "DROMAS_PROFILE", "DROMAS_SERVER_URL", "DROMAS_CA_FILE",
-		"DROMAS_AGENT", "DROMAS_ASKPASS", "DROMAS_NO_PROMPT", "DROMAS_ADD_KEYS_TO_AGENT", "DROMAS_REVOCATION_FILE", "XDG_RUNTIME_DIR", "XDG_CACHE_HOME"} {
+		"DROMAS_NO_PROMPT", "DROMAS_REVOCATION_FILE", "XDG_RUNTIME_DIR", "XDG_CACHE_HOME"} {
 		t.Setenv(v, "")
 	}
 	return home
@@ -594,13 +612,13 @@ func TestInitWritesTheRevocationRecordWhereItIsTold(t *testing.T) {
 	if err := do(ctx, "revocation make", []string{"--profile", "bot"}, nil, &made, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(byFlag); err != nil || !bytes.Equal(got, made.Bytes()) {
+	if got, err := os.ReadFile(byFlag); err != nil || !sameRevocation(got, made.Bytes()) {
 		t.Errorf("--revocation-file: %q, %v; revocation make prints %q", got, err, made.Bytes())
 	}
 	if err := do(ctx, "init", []string{"--profile", "bot"}, nil, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(byEnv); err != nil || !bytes.Equal(got, made.Bytes()) {
+	if got, err := os.ReadFile(byEnv); err != nil || !sameRevocation(got, made.Bytes()) {
 		t.Errorf("$DROMAS_REVOCATION_FILE: %q, %v; revocation make prints %q", got, err, made.Bytes())
 	}
 }

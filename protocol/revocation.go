@@ -1,10 +1,9 @@
 package protocol
 
 import (
+	"crypto/mldsa"
 	"encoding/json"
 	"errors"
-
-	"golang.org/x/crypto/ssh"
 )
 
 // Revocations is what a server holds about an address: the body of PUT /v1/<address>/revocation and the answer to GET
@@ -28,8 +27,8 @@ type Revocations struct {
 	Type *string `json:"type,omitempty"`
 	// Identity is the identity document of the address.
 	Identity Bytes `json:"identity"`
-	// Revocation is the identity's signature over RevocationStatement, in
-	// RevokeNamespace: the address is revoked, for good.
+	// Revocation is the identity's signature over RevocationStatement: the
+	// address is revoked, for good.
 	Revocation Bytes `json:"revocation_signature,omitempty"`
 	// RevokedCertificates is the address's revocation of its certificates
 	// through a serial, and RevokedCertificatesSignature the identity's
@@ -64,21 +63,29 @@ func (r *Revocations) checkType() error {
 // statement.
 var ErrRevocation = errors.New("not a revocation of that address")
 
+// RevocationStatement is the fixed text that revokes mailbox a forever
+// (PROTOCOL.md §10.1). Whoever checks a revocation rebuilds it from the
+// address, so it can be signed in advance and kept apart from the identity
+// key. It carries no date, no reason and no number, and it never changes: a
+// copy signed years ago still verifies.
+func RevocationStatement(a Address) []byte {
+	return []byte("dromas-revoke-v1\n" + a.String() + "\n")
+}
+
 // SignRevocation signs the revocation of mailbox a with its identity key. The
 // statement is fixed text with no date in it, so the signature can be made
 // long before it is used.
-func SignRevocation(identity ssh.Signer, a Address) ([]byte, error) {
-	return Sign(identity, RevocationStatement(a), RevokeNamespace(a))
+func SignRevocation(identity *mldsa.PrivateKey, a Address) ([]byte, error) {
+	return Sign(identity, RevocationStatement(a))
 }
 
 // VerifyRevocation checks a revocation of address a: document must hash to a
 // and be an identity document, and signature must be that identity's own
-// over RevocationStatement(a), in RevokeNamespace(a). It returns the
-// identity.
+// over RevocationStatement(a). It returns the identity.
 //
-// The signature is the identity key's itself. One made by a working key,
-// which carries a certificate, is refused: a working key can be stolen
-// without the identity, and must not be able to end the address.
+// The signature is the identity key's itself. A working key's is refused: a
+// working key can be stolen without the identity, and must not be able to
+// end the address.
 //
 // An identity of a key type this build does not verify is ErrIdentityType,
 // as from ParseIdentity: nothing it signed can be checked here, a revocation
@@ -94,7 +101,7 @@ func VerifyRevocation(a Address, document, signature []byte) (*Identity, error) 
 	if err != nil {
 		return nil, ErrRevocation
 	}
-	if Verify(id, RevocationStatement(a), signature, RevokeNamespace(a)) != nil {
+	if Verify(id.PublicKey(), RevocationStatement(a), signature) != nil {
 		return nil, ErrRevocation
 	}
 	return id, nil

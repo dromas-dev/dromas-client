@@ -2,8 +2,8 @@ package client_test
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
+	"github.com/dromas-dev/dromas-client/internal/forge"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"filippo.io/age"
-	"golang.org/x/crypto/ssh"
 
 	"github.com/dromas-dev/dromas-client/client"
 	"github.com/dromas-dev/dromas-client/internal/fakeserver"
@@ -45,22 +44,16 @@ func TestRecvRenewsNothingAboveAStatementTheMailboxDidNotMake(t *testing.T) {
 			n := numberOf(t, b)
 			signer, certSerial := worker(t, b), n
 			if !c.own {
-				_, key, err := ed25519.GenerateKey(rand.Reader)
-				if err != nil {
-					t.Fatal(err)
-				}
-				stranger, err := ssh.NewSignerFromKey(key)
+				stranger, err := mldsa.GenerateKey(mldsa.MLDSA87())
 				if err != nil {
 					t.Fatal(err)
 				}
 				certSerial = n + c.above
-				cert, err := protocol.NewCertificate(b.Identity(), identityKey(t, b), stranger.PublicKey(), certSerial, e.clock.Now(), testCertLife)
+				cert, err := protocol.NewCertificate(b.Identity(), identityKey(t, b).Key, stranger.PublicKey(), certSerial, e.clock.Now(), testCertLife)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if signer, err = ssh.NewCertSigner(cert.PublicKey().(*ssh.Certificate), stranger); err != nil {
-					t.Fatal(err)
-				}
+				signer = forge.Signer{Key: stranger, Cert: cert}
 			}
 			st, _ := e.srv.Prekey(b.Address())
 			p, err := protocol.ParsePrekey(st)
@@ -71,14 +64,14 @@ func TestRecvRenewsNothingAboveAStatementTheMailboxDidNotMake(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			p.Rank, p.Serial, p.Key = rankOf(signer), certSerial+5, k.Recipient().String()
-			sig, err := protocol.Sign(signer, p.Statement(), protocol.PrekeyNamespace(b.Address()))
+			p.Rank, p.Serial, p.Key = signer.Rank(), certSerial+5, k.Recipient().String()
+			sig, err := protocol.Sign(signer.Key, p.Statement())
 			if err != nil {
 				t.Fatal(err)
 			}
 			e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 				if r.Method == http.MethodGet && r.URL.Path == mailboxPath(b) {
-					fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: b.Identity().Document(), Prekey: p.Statement(), PrekeySignature: sig})
+					fakeserver.WriteJSON(w, http.StatusOK, signer.Served(b.Identity().Document(), p.Statement(), sig))
 					return
 				}
 				next.ServeHTTP(w, r)
@@ -154,13 +147,13 @@ func TestASendIsHeldByTheMailboxsLastReadOfItself(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.Serial, p.Key = n+5, k.Recipient().String()
-	sig, err := protocol.Sign(worker(t, b), p.Statement(), protocol.PrekeyNamespace(b.Address()))
+	sig, err := protocol.Sign(worker(t, b).Key, p.Statement())
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if r.Method == http.MethodGet && r.URL.Path == mailboxPath(b) {
-			fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: b.Identity().Document(), Prekey: p.Statement(), PrekeySignature: sig})
+			fakeserver.WriteJSON(w, http.StatusOK, worker(t, b).Served(b.Identity().Document(), p.Statement(), sig))
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -267,25 +260,23 @@ func TestARenewalGoesPastItsOwnRecordWhateverItsDates(t *testing.T) {
 			b := e.mailbox()
 			n := numberOf(t, b)
 			unix := uint64(e.clock.Now().Unix())
-			cert := &ssh.Certificate{
-				Key: workKey(t, b).PublicKey(), Serial: n, CertType: ssh.UserCert, KeyId: protocol.CertificateKeyID,
-				ValidPrincipals: []string{b.Address().String()}, ValidAfter: c.after(unix), ValidBefore: c.before(unix),
-			}
-			if err := cert.SignCert(rand.Reader, identityKey(t, b)); err != nil {
-				t.Fatal(err)
-			}
-			signer, err := ssh.NewCertSigner(cert, workKey(t, b))
+			statement, err := protocol.CertificateStatement(b.Address(), n, time.Unix(int64(c.after(unix)), 0), time.Unix(int64(c.before(unix)), 0), workKey(t, b).PublicKey()) //nolint:gosec // a time in this test
 			if err != nil {
 				t.Fatal(err)
 			}
+			cert, err := protocol.CheckCertificateRecord(b.Identity(), statement, identityKey(t, b).Signature(t, statement))
+			if err != nil {
+				t.Fatal(err)
+			}
+			signer := forge.Signer{Key: workKey(t, b), Cert: cert}
 			st, _ := e.srv.Prekey(b.Address())
-			sig, err := protocol.Sign(signer, st, protocol.PrekeyNamespace(b.Address()))
+			sig, err := protocol.Sign(signer.Key, st)
 			if err != nil {
 				t.Fatal(err)
 			}
 			e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 				if r.Method == http.MethodGet && r.URL.Path == mailboxPath(b) {
-					fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: b.Identity().Document(), Prekey: st, PrekeySignature: sig})
+					fakeserver.WriteJSON(w, http.StatusOK, signer.Served(b.Identity().Document(), st, sig))
 					return
 				}
 				next.ServeHTTP(w, r)
@@ -303,13 +294,13 @@ func TestARenewalGoesPastItsOwnRecordWhateverItsDates(t *testing.T) {
 		e := newWorkEnv(t)
 		b, other := e.mailbox(), e.mailbox()
 		st, _ := e.srv.Prekey(b.Address())
-		forged, err := protocol.Sign(worker(t, other), st, protocol.PrekeyNamespace(b.Address()))
+		forged, err := protocol.Sign(worker(t, other).Key, st)
 		if err != nil {
 			t.Fatal(err)
 		}
 		e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 			if r.Method == http.MethodGet && r.URL.Path == mailboxPath(b) {
-				fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: b.Identity().Document(), Prekey: st, PrekeySignature: forged})
+				fakeserver.WriteJSON(w, http.StatusOK, worker(t, other).Served(b.Identity().Document(), st, forged))
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -344,6 +335,7 @@ func TestAPrunedStatementOfItsOwnIsNotOneItDidNotMake(t *testing.T) {
 		b := e.mailbox()
 		first := numberOf(t, b)
 		st, sig := e.srv.Prekey(b.Address())
+		cst, csig := e.srv.CurrentCertificate(b.Address())
 		if _, err := b.Rekey(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -352,7 +344,9 @@ func TestAPrunedStatementOfItsOwnIsNotOneItDidNotMake(t *testing.T) {
 		}
 		e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 			if r.Method == http.MethodGet && r.URL.Path == "/v1/"+b.Address().String() {
-				e.serve(w, r, next, func(br *protocol.MailboxResponse) { br.Prekey, br.PrekeySignature = st, sig })
+				e.serve(w, r, next, func(br *protocol.MailboxResponse) {
+					br.Prekey, br.PrekeySignature, br.Certificate, br.CertificateSignature = st, sig, cst, csig
+				})
 				return
 			}
 			next.ServeHTTP(w, r)

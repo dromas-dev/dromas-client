@@ -63,7 +63,7 @@ func TestPatternsReadBytes(t *testing.T) {
 	_, setNow := vectorNow(t)
 	a, aDoc := identity(t, "a")
 	st := filepath.Join(vectors, "prekey", "bad-serial-a-digit-not-ascii.txt")
-	cmd := exec.Command("bash", "-c", ". "+abs(t, "dromas.sh")+"\n"+setNow+"dr_prekeycheck "+abs(t, st)+" "+abs(t, st+".sig")+" "+a+" "+aDoc)
+	cmd := exec.Command("bash", "-c", ". "+abs(t, "dromas.sh")+"\n"+setNow+"dr_prekeycheck "+abs(t, st)+" "+abs(t, st+".sig")+" "+a+" "+aDoc+" "+abs(t, strings.TrimSuffix(st, ".txt")+".cert")+" "+abs(t, strings.TrimSuffix(st, ".txt")+".cert.sig"))
 	cmd.Env = append(os.Environ(), "DR_HOME="+t.TempDir())
 	var errs strings.Builder
 	cmd.Stderr = &errs

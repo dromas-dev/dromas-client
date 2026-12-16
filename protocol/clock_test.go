@@ -1,12 +1,9 @@
 package protocol
 
 import (
-	"crypto/rand"
 	"errors"
 	"testing"
 	"time"
-
-	"golang.org/x/crypto/ssh"
 )
 
 // Every check is exact at the verifier's own clock, and whoever makes a
@@ -29,11 +26,7 @@ func TestWhatAMailboxWithTheFastestClockMakesIsTakenByTheSlowest(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		signer, err := cert.Signer(b.work)
-		if err != nil {
-			t.Fatal(err)
-		}
-		h, _, err := NewPass(signer, b.id.Address(), name, at)
+		h, _, err := NewPass(b.work, b.id.Address(), cert.Serial(), name, at)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -41,7 +34,7 @@ func TestWhatAMailboxWithTheFastestClockMakesIsTakenByTheSlowest(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = p.Verify(b.id, name, server)
+		_, err = p.Verify(b.id, cert, name, server)
 		return err == nil
 	}
 	// The edges of the server's pass check, to the second.
@@ -67,7 +60,7 @@ func TestWhatAMailboxWithTheFastestClockMakesIsTakenByTheSlowest(t *testing.T) {
 		t.Fatal(err)
 	}
 	for who, at := range map[string]time.Time{"the slowest mailbox": slow, "the server": server} {
-		if _, err := CheckCertificate(b.id, cert.PublicKey(), at); err != nil {
+		if _, err := CheckCertificate(b.id, cert.Statement(), cert.Signature(), at); err != nil {
 			t.Errorf("a certificate made by the fastest clock, checked by %s: %v", who, err)
 		}
 	}
@@ -94,7 +87,7 @@ func TestWhatAMailboxWithTheFastestClockMakesIsTakenByTheSlowest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CheckCertificate(b.id, cert.PublicKey(), fast); err != nil {
+	if _, err := CheckCertificate(b.id, cert.Statement(), cert.Signature(), fast); err != nil {
 		t.Errorf("a certificate made by the slowest clock, checked by the fastest: %v", err)
 	}
 }
@@ -105,26 +98,24 @@ func TestWhatAMailboxWithTheFastestClockMakesIsTakenByTheSlowest(t *testing.T) {
 func TestOnlyACertificateTheIdentitySignedIsJudgedByItsDates(t *testing.T) {
 	b := newCertMailbox(t)
 	now := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
-	for name, change := range map[string]func(c *ssh.Certificate){
-		"not begun": func(c *ssh.Certificate) { c.ValidAfter = uint64(now.Add(time.Hour).Unix()) },
-		"ended":     func(c *ssh.Certificate) { c.ValidAfter, c.ValidBefore = 1, 2 },
+	for name, dates := range map[string][2]time.Time{
+		"not begun": {now.Add(time.Hour), now.Add(2 * time.Hour)},
+		"ended":     {time.Unix(1, 0), time.Unix(2, 0)},
 	} {
-		// Signed, then its dates changed: the signature no longer covers it.
-		forged := b.rawCert(now)
-		if err := forged.SignCert(rand.Reader, b.identity); err != nil {
+		good, err := CertificateStatement(b.id.Address(), 7, now.Add(-time.Hour), now.Add(time.Hour), b.work.PublicKey())
+		if err != nil {
 			t.Fatal(err)
 		}
-		change(forged)
-		if _, err := CheckCertificate(b.id, forged, now); !errors.Is(err, ErrCertificate) || errors.Is(err, ErrCertificateTime) {
+		changed, err := CertificateStatement(b.id.Address(), 7, dates[0], dates[1], b.work.PublicKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Signed, then its dates changed: the signature no longer covers it.
+		if _, err := CheckCertificate(b.id, changed, b.signed(t, good), now); !errors.Is(err, ErrCertificate) || errors.Is(err, ErrCertificateTime) {
 			t.Errorf("%s, and not signed as it stands: %v, want a bad certificate and no verdict on its dates", name, err)
 		}
 		// Control: the same dates under the identity's signature get the verdict on the dates.
-		signed := b.rawCert(now)
-		change(signed)
-		if err := signed.SignCert(rand.Reader, b.identity); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := CheckCertificate(b.id, signed, now); !errors.Is(err, ErrCertificateTime) {
+		if _, err := CheckCertificate(b.id, changed, b.signed(t, changed), now); !errors.Is(err, ErrCertificateTime) {
 			t.Errorf("%s, signed: %v, want a verdict on its dates", name, err)
 		}
 	}
@@ -145,12 +136,8 @@ func TestAPassLeavesFiveMinutesAndACertificateAndAPrekeyTheHour(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	signer, err := cert.Signer(b.work)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for ends, ok := range map[time.Duration]bool{64 * time.Minute: true, 65 * time.Minute: true, 66 * time.Minute: false} {
-		h, notAfter, err := NewPass(signer, b.id.Address(), name, server.Add(ends-PassLifetime))
+		h, notAfter, err := NewPass(b.work, b.id.Address(), cert.Serial(), name, server.Add(ends-PassLifetime))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -158,7 +145,7 @@ func TestAPassLeavesFiveMinutesAndACertificateAndAPrekeyTheHour(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = p.Verify(b.id, name, server)
+		_, err = p.Verify(b.id, cert, name, server)
 		if notAfter.Sub(server) != ends || (err == nil) != ok || (!ok && (!errors.Is(err, ErrPass) || errors.Is(err, ErrPassExpired))) {
 			t.Errorf("a pass that ends %v after the server's clock: %v, want taken=%v", notAfter.Sub(server), err, ok)
 		}
@@ -168,7 +155,7 @@ func TestAPassLeavesFiveMinutesAndACertificateAndAPrekeyTheHour(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := CheckCertificate(b.id, c.PublicKey(), server); !errors.Is(err, want) || (want == nil && err != nil) {
+		if _, err := CheckCertificate(b.id, c.Statement(), c.Signature(), server); !errors.Is(err, want) || (want == nil && err != nil) {
 			t.Errorf("a certificate made %v ahead of the verifier's clock: %v, want %v", ahead, err, want)
 		}
 	}
@@ -200,7 +187,7 @@ func TestACertificateStartsMaxSkewBeforeItIsMade(t *testing.T) {
 		{made.Add(-MaxSkew + testLifetime - time.Second), nil},
 		{made.Add(-MaxSkew + testLifetime), ErrCertificateEnded},
 	} {
-		if _, err := CheckCertificate(b.id, cert.PublicKey(), c.at); !errors.Is(err, c.want) || (c.want == nil && err != nil) {
+		if _, err := CheckCertificate(b.id, cert.Statement(), cert.Signature(), c.at); !errors.Is(err, c.want) || (c.want == nil && err != nil) {
 			t.Errorf("checked %v after it was made: %v, want %v", c.at.Sub(made), err, c.want)
 		}
 	}

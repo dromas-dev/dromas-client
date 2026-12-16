@@ -41,7 +41,7 @@ func TestSendPadsEveryMessage(t *testing.T) {
 		first  int // the smallest block's size for this key type
 		bodies []string
 	}{
-		{protocol.PostQuantum, 3072, []string{"no", "yes", "reject", "approve", strings.Repeat("a", 126)}},
+		{protocol.PostQuantum, 10240, []string{"no", "yes", "reject", "approve", strings.Repeat("a", 126)}},
 	} {
 		e := newEnv(t)
 		a, b := e.mailbox(), e.mailbox()

@@ -23,11 +23,11 @@ Each design decision of Dromas beside the standards and deployed systems that ma
 | **SimpleX** | No user identifiers: pairwise identifiers of one-way queues | Double Ratchet + sntrup761, NaCl per queue | yes, yes, yes in direct chats | Implicit; deniable | Contents, sender, recipient, their link | [README](https://github.com/simplex-chat/simplex-chat), [v5.6](https://simplex.chat/blog/20240314-simplex-chat-v5-6-quantum-resistance-signal-double-ratchet-algorithm.html), [v5.7](https://simplex.chat/blog/20240426-simplex-legally-binding-transparency-v5-7-better-user-experience.html), read 2026-11-25 |
 | **Nostr** (NIP-17) | A secp256k1 key is the identity | NIP-44; a signed seal in an ephemeral-key gift wrap | no, no, no | A signature inside the encryption | Contents; the sender | [NIP-17](https://github.com/nostr-protocol/nips/blob/master/17.md), [NIP-44](https://github.com/nostr-protocol/nips/blob/master/44.md), read 2026-11-25 |
 | **Noise one-way X** (rev 34) | None: "up to the application" (§14) | `e, es, s, ss`, then AEAD | sender compromise only, no, no | Static-static DH: only the recipient checks it, and its key forges it (§7.7) | Contents; the sender's static key (§7.8) | [Noise](https://noiseprotocol.org/noise.html), read 2026-11-25 |
-| **Dromas** | The address is the identity's hash; no directory | age: ML-KEM-768 + X25519 | bounded by how often a mailbox checks in, or, where `prekeys/` is backed up, by the backup's retention; no; yes | Ed25519 or P-256 inside the encryption, naming the recipient; others can check it | Contents only | `PROTOCOL.md` |
+| **Dromas** | The address is the identity's hash; no directory | age: ML-KEM-768 + X25519 | bounded by how often a mailbox checks in, or, where `prekeys/` is backed up, by the backup's retention; no; yes | ML-DSA-87 inside the encryption, naming the recipient; others can check it | Contents only | `PROTOCOL.md` |
 
 | Where Dromas stands | Beside whom |
 |---|---|
-| Getting the right key | Level with key-as-identity systems (Nostr, [did:key](https://w3c-ccg.github.io/did-key-spec/), [Tor onion addresses](https://spec.torproject.org/rend-spec/encoding-onion-addresses.html), read 2026-11-25); directory messengers serve keys and add safety numbers or key transparency. A renewed prekey or working key never moves the address (§15.10) |
+| Getting the right key | Level with key-as-identity systems (Nostr, [did:key](https://w3c-ccg.github.io/did-key-spec/), [Tor onion addresses](https://spec.torproject.org/rend-spec/encoding-onion-addresses.html), read 2026-11-25); directory messengers serve keys and add safety numbers or key transparency. A renewed prekey or working key never moves the address (§4.2) |
 | Sender authentication | Provable to others, as iMessage's; in Signal, WhatsApp, SimpleX and Noise's one-way patterns the recipient can forge what authenticates a message. The server holds no signature (§ Signed payload) |
 | Forward secrecy | Behind the ratchets, and behind X3DH's one-time prekeys for a first message; level with X3DH without one, which depends "on the signed prekey's lifetime" ([X3DH](https://signal.org/docs/specifications/x3dh/) §4.7, read 2026-11-12); ahead of PGP and Noise's one-way patterns |
 | Metadata | Behind Signal, SimpleX and Nostr: the server sees who sends, at the send, and keeps no sender once a message is stored |
@@ -47,7 +47,7 @@ Each design decision of Dromas beside the standards and deployed systems that ma
 | VAPID | `Authorization: vapid t=…, k=…`, the push service's origin as `aud`; at most 24 hours | [RFC 8292](https://www.rfc-editor.org/rfc/rfc8292), read 2026-10-12 |
 
 **Where ours differs:**
-- SSHSIG, not a JWT: stock `ssh-keygen` makes and checks a pass, and a working key's certificate rides in the signature.
+- A statement of five lines, not a JWT: the form of every other signed object here, made and checked by stock `openssl pkeyutl` (§3.2), its line 3 naming the signer, whose certificate the server keeps (§5.2).
 - The key is the address's, not one the server holds on file.
 - A server name never carries port 80 or 443, where an origin drops only its own scheme's default ([RFC 6454](https://www.rfc-editor.org/rfc/rfc6454) §6.2, read 2026-11-02): a server behind a proxy may not know the scheme.
 - An unknown parameter is refused, where VAPID ignores one: an addition is a new scheme (§14). So is a quoted-pair, which no value needs ([RFC 9110](https://www.rfc-editor.org/rfc/rfc9110) §5.6.4, read 2026-10-20).
@@ -58,7 +58,7 @@ Each design decision of Dromas beside the standards and deployed systems that ma
 
 ### Working keys
 
-**Ours** (§5): the identity signs for its mailbox itself, or certifies a working key in an OpenSSH certificate that signs in its place; a verifier takes both; a certificate runs up to the lesser of its server's maximum and the protocol's, 45 days and the hour, every verifier enforces the protocol's, and validity is judged at the verifier's clock.
+**Ours** (§5, §7): the identity signs for its mailbox itself, or signs a certificate statement of a working key, which signs in its place; a verifier takes both; a certificate runs up to the lesser of its server's maximum and the protocol's, 45 days and the hour, every verifier enforces the protocol's, and validity is judged at the verifier's clock.
 
 | System | What it does | Source |
 |---|---|---|
@@ -70,14 +70,18 @@ Each design decision of Dromas beside the standards and deployed systems that ma
 
 **Where ours differs:**
 - Both forms, as OpenPGP, where Signal and Tor fix one: refusing the identity's signature stops no thief, who certifies a key of its own as easily (§15.5).
-- A prekey statement signs its signer's rank alone (§6), and passes and messages sign no rank, where SSH, TLS 1.3 and S/MIME's ESS sign the whole key or certificate (RFC 4252 §7, RFC 8446 §4.4.3, RFC 5035 §7; read 2026-11-02): SSHSIG signs no signing key, and the order reads the rank alone (§5.3).
+- A message signs the certificate it is signed under, as TLS 1.3's CertificateVerify covers the Certificate and an MLS LeafNode's signature its credential; a prekey statement and a pass sign their signer's rank alone, where SSH and S/MIME's ESS sign the whole key or certificate (RFC 4252 §7, RFC 8446 §4.4.3, RFC 5035 §7, read 2026-11-02; [RFC 9420](https://www.rfc-editor.org/rfc/rfc9420) §7.2, read 2026-12-16): the certificate a prekey statement names travels beside it, the server keeps the one a pass names, and the order reads the rank alone (§5.2, §5.3).
 - The maximum is Let's Encrypt's 45-day end state, enforced at every verifier as Apple's: a hostile server cannot stretch a stolen key's life.
 - Judged at the verifier's clock, as X.509 path validation, where MLS only RECOMMENDS the lifetime check on a LeafNode it receives (RFC 9420 §7.3) and Sigstore judges the signing time (read 2026-11-24): no timestamp authority is in the protocol, and `sent_at` is the signer's word (§12.3 check 6).
-- A working key is Ed25519 or P-256, where the format certifies more (`draft-ietf-sshm-cert-03` §2.1.3, read 2026-11-23): the types every verifier already checks.
+- A working key is ML-DSA-87, its identity's type (§4.1, §7): one verifier serves both.
+- The certificate is a statement of six lines that the identity signs (§7), the form of every other signed object here, not an OpenSSH certificate: OpenSSH has no pure ML-DSA key type (§ Signatures).
+
+**Rejected:**
+- An X.509 certificate, which RFC 9881 defines for ML-DSA ([RFC 9881](https://www.rfc-editor.org/rfc/rfc9881) §2, read 2026-12-16): every verifier would parse an ASN.1 structure with optional fields and extensions ([RFC 5280](https://www.rfc-editor.org/rfc/rfc5280) §4.1, read 2026-12-16) to certify one key for one address.
 
 ### Certificate serials
 
-**Ours** (§5.2): a serial is its maker's clock in seconds, or, where that is not above the highest the maker knows of for the mailbox, one above that; a verifier compares serials and never reads one as a time.
+**Ours** (§7): a serial is its maker's clock in seconds, or, where that is not above the highest the maker knows of for the mailbox, one above that; a verifier compares serials and never reads one as a time.
 
 | System | What it does | Source |
 |---|---|---|
@@ -92,19 +96,20 @@ Each design decision of Dromas beside the standards and deployed systems that ma
 
 ### Signed payload
 
-**Ours** (§9.2): sign, then encrypt: the envelope's line, its signature as `ssh-keygen` wrote it, then padding, inside the ciphertext, with the recipient named in what is signed.
+**Ours** (§9.2): sign, then encrypt: the envelope's line, then its signature raw at its one fixed length, then padding, inside the ciphertext, with the recipient named in what is signed.
 
 | System | What it does | Source |
 |---|---|---|
 | JOSE | "normally producers should sign the message and then encrypt the result" | [RFC 7519](https://www.rfc-editor.org/rfc/rfc7519) §11.2, read 2026-10-13 |
-| OpenPGP | A signed message inside the encrypted one | [RFC 9580](https://www.rfc-editor.org/rfc/rfc9580) §10.3, read 2026-10-13 |
+| OpenPGP | A signed message inside the encrypted one; padding "As the last packet of an Optionally Padded Message", which "MUST be ignored when received" | [RFC 9580](https://www.rfc-editor.org/rfc/rfc9580) §10.3, read 2026-10-13; §5.14, read 2026-12-16 |
 | S/MIME | Either order; enveloping first lets the signature be checked without decrypting | [RFC 8551](https://www.rfc-editor.org/rfc/rfc8551) §3.7, read 2026-10-13 |
-| git | A detached signature, SSH's among them, after a tag's unencoded payload | [gitformat-signature](https://git-scm.com/docs/gitformat-signature), read 2026-10-13 |
+| Signal | A sender-key message: its serialized content, then its signature appended raw at a fixed length (`const SIGNATURE_LEN: usize = 64;`), split off as the last bytes | libsignal [`rust/protocol/src/protocol.rs`](https://github.com/signalapp/libsignal/blob/v0.109.3/rust/protocol/src/protocol.rs) at v0.109.3, read 2026-12-16 |
+| Noise | One fixed length for the authentication data: "A single fixed length is simpler than supporting variable-length tags." | [Noise](https://noiseprotocol.org/noise.html) revision 34, §15.1, read 2026-12-16 |
 | JWS, DSSE | Payload and signature as base64 members of a JSON object | RFC 7515 §7.2.1, DSSE `envelope.md`, read 2026-10-13 |
 
 **Where ours differs:**
-- git's layout, a fixed overhead, where base64 members make the envelope a third larger.
-- The recipient is signed, which git does not need: it stops a recipient passing a message on, the flaw of this order ("surreptitious forwarding") that Davis ([USENIX 2001](https://www.usenix.org/legacy/publications/library/proceedings/usenix01/davis.html), read 2026-11-25) and age's author ([words.filippo.io](https://words.filippo.io/dispatches/age-authentication/), read 2026-10-13) name. The namespace names no domain, against `ssh-keygen(1)`'s advice of `NAMESPACE@YOUR.DOMAIN` (`ssh-keygen.1` at openssh-portable `325d965d`, read 2026-10-17): an identity belongs to no server (§11.15).
+- Raw, with no length prefix and no delimiter, where JWS and DSSE carry base64 members: the signer's key type, read from the signed envelope before the signature is taken, fixes the signature's length, as an algorithm identifier names a signature's algorithm in X.509 ([RFC 5280](https://www.rfc-editor.org/rfc/rfc5280) §4.1.1.2), TLS 1.3 ([RFC 8446](https://www.rfc-editor.org/rfc/rfc8446) §4.4.3) and COSE's `alg` ([RFC 9052](https://www.rfc-editor.org/rfc/rfc9052) §3.1), read 2026-12-16; so a prefix would state that length a second time.
+- The recipient is signed, in the envelope's `to`: it stops a recipient passing a message on, the flaw of this order ("surreptitious forwarding") that Davis ([USENIX 2001](https://www.usenix.org/legacy/publications/library/proceedings/usenix01/davis.html), read 2026-11-25) and age's author ([words.filippo.io](https://words.filippo.io/dispatches/age-authentication/), read 2026-10-13) name.
 - One signature, verified on the line exactly as decrypted: the rules gitsign (GHSA-7rmh-48mx-2vwc), GitLab (issue 407252) and git before 2.20 broke (read 2026-10-13).
 - No sender is kept at rest (§13, §15.8), as Signal's subpoena answers hold only "the date and time a user registered" and the last connection ([signal.org/bigbrother](https://signal.org/bigbrother/), read 2026-11-25); but no sealed sender, since the limits and the ACL count the sender's pass.
 
@@ -152,8 +157,8 @@ Each design decision of Dromas beside the standards and deployed systems that ma
 - No reason and no date: a fixed text is rebuilt by its verifier, so nothing is parsed before it is trusted; its one kind is OpenPGP's compromised.
 - No slot for a later field, the unused extension point [RFC 9170](https://www.rfc-editor.org/rfc/rfc9170) §2.1 says fails (read 2026-10-13); an addition is a new statement.
 - A revocation record names its own `type` (§10.3), as a Kubernetes object its `kind` (`api-conventions.md`, read 2026-10-16): every writer writes it, and a reader takes a record without it and refuses one of another type.
-- SSHSIG, not a KRL: Go reads no KRL ([golang/go#22741](https://github.com/golang/go/issues/22741), read 2026-10-14), so each client would write a binary reader to say one number; `ssh-keygen(1)` recommends SSHSIG for a KRL that travels.
-- One serial, not a list a later one can shrink, which gives two holders two verdicts: one serial cannot cover less than a lower one, and sparing an earlier certificate while revoking a later is nothing a mailbox needs, its next being numbered above every one revoked (§5.2).
+- A signed statement of one serial, not an OpenSSH KRL: a KRL names its CA by an OpenSSH public key, and OpenSSH recommends SSHSIG to sign one (`PROTOCOL.krl` §2, §6, read 2026-12-16), where OpenSSH defines no pure ML-DSA key type (§ Signatures); nor does Go read a KRL ([golang/go#22741](https://github.com/golang/go/issues/22741), read 2026-10-14).
+- One serial, not a list a later one can shrink, which gives two holders two verdicts: one serial cannot cover less than a lower one, and sparing an earlier certificate while revoking a later is nothing a mailbox needs, its next being numbered above every one revoked (§7).
 - The serial is kept for good, where a CRL drops expired entries: it covers certificates a verifier never saw (§15.6).
 - No answer stops a drain and holds a send, OpenSSH's rule, where the web's soft fail is "completely useless" ([Langley](https://www.imperialviolet.org/2014/04/19/revchecking.html), read 2026-10-13): a browser could not afford to refuse without an answer, and a mailbox can, since the server it waits on is the one its messages pass through.
 - A reader asks its own server about each sender it verified, a server that already sees every message from that sender, where Let's Encrypt ended OCSP for what a per-subject query tells the responder; shipping every record to every reader would list every address (§15.8).
@@ -217,7 +222,7 @@ Each design decision of Dromas beside the standards and deployed systems that ma
 
 **Where ours differs:**
 - SHA-384, where JOSE and SSHFP ([RFC 4255](https://www.rfc-editor.org/rfc/rfc4255) §3.1.3, RFC 6594, read 2026-10-21) use SHA-256: the address is the one value of a mailbox never renewed.
-- The document's text is hashed, not the key's blob: it is refused unless it is the key's one encoding, so the two match one to one, and a client that lacks the key's type can still hash it.
+- The document is hashed, not the key alone: it is refused unless it is the key's one encoding after a fixed tag line (§4.1), so the two match one to one, and a client that lacks the key's type can still hash it.
 - The delimiter is the first `_`, since a form's name never holds one, where Bech32's alphabet has no `1`.
 - The link puts the address in the path, `/to/<address>` (§4.3), as `wa.me` and `t.me` do, where `signal.me` and matrix.to put it after `#`: the page is the mailbox's own server's, which sees every send anyway, served with `Referrer-Policy: no-referrer` (read 2026-10-17).
 - The prefix keeps a command line from reading an address as an option, which bare base64url does one time in 64.
@@ -225,65 +230,71 @@ Each design decision of Dromas beside the standards and deployed systems that ma
 
 ### Identity keys
 
-**Ours** (§4.1): an identity key is in its one encoding, as OpenSSH writes it back, with explicit checks, Ed25519 small order and a security key's application among them.
+**Ours** (§4.1): an identity key is ML-DSA-87, and its document is a tag line, then the key's SubjectPublicKeyInfo in DER as RFC 9881 gives it, 2,624 bytes in one encoding, with no key check.
 
 | System | What it does | Source |
 |---|---|---|
-| OpenSSH | Names a key by the blob it rebuilds; P-256 points uncompressed only; small-order Ed25519 refused from 10.6p1; `ssh-keygen` enrolls a security key for an application beginning `ssh:` | openssh-portable `V_10_6_P1`, read 2026-10-21; `master`, read 2026-11-23 |
-| libsodium, Tor | libsodium refuses small-order Ed25519 keys; Tor any torsion component | libsodium `open.c`, read 2026-10-15; torspec, read 2026-10-21 |
+| RFC 9881 | ML-DSA's SubjectPublicKeyInfo: the algorithm's OID with no parameters, and the raw public key in the BIT STRING | [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881) §2, §4, read 2026-12-16 |
+| FIPS 204 | `pkDecode` (Algorithm 23) takes every string of a public key's length; ML-DSA-87's is 2,592 bytes (Table 2) | [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), read 2026-12-16 |
+| OpenSSL, Go | Write one key's SubjectPublicKeyInfo as the same bytes | measured 2026-12-16, OpenSSL 4.1.0, Go 1.27.5 |
 | BIP 66 | Strict DER "to make the consensus rules not depend on OpenSSL's signature parsing" | [BIP 66](https://github.com/bitcoin/bips/blob/master/bip-0066.mediawiki), read 2026-10-19 |
 
 **Where ours differs:**
-- Small order only, as libsodium, not Tor's torsion check: a torsion component gives no address other keys of its secret would not (2·A, −A; measured in the audit of #219, #277).
-- One encoding, where git's allowed signers and age take re-encodings (read 2026-10-20): two readers must judge one key alike, BIP 66's reason.
-- The application is `ssh:` exactly, stricter than OpenSSH: one length per type bounds a signature (§3.2), and a prefix gives one key many addresses.
-- OpenSSH up to 10.2p1 checks P-256 coordinate sizes, which 10.3p1 dropped (`9bea0818`; read 2026-10-13 and 2026-10-15): a known variance of the script (Appendix A).
+- One encoding, DER, where git's allowed signers and age take re-encodings of a key (read 2026-10-20): two readers must judge one key alike, BIP 66's reason.
+- No key check, where OpenSSH and libsodium refuse small-order Ed25519 keys (openssh-portable `V_10_6_P1`, read 2026-10-21; libsodium `open.c`, read 2026-10-15): FIPS 204 leaves no ML-DSA-87 key to refuse, so one key has one document and one address.
+- A document of another algorithm is `unsupported_key_type`, never malformed, judged by its OID alone (§4.1): a type defined later is an addition (§14).
 
 ### Signatures
 
-**Ours** (§3.2, §5.2): a signature has one form, the bytes `ssh-keygen -Y sign` writes, which a verifier writes back and compares; a certificate has one form, with no critical option and no extension.
+**Ours** (§3.2): every signature is pure ML-DSA-87 (FIPS 204), hedged, with the empty context string, exactly 4,627 bytes and carried raw; a verifier refuses any other length before it verifies.
 
 | System | What it does | Source |
 |---|---|---|
-| age, signify, minisign | Each reads the text around a signature leniently, its own way | C2SP `age.md`, `openbsd/src` `e50e76aa`, minisign `b6de4fe3`, read 2026-10-31 |
-| RFC 8032 | Verifiers "need not agree on whether signatures are valid" | [RFC 8032](https://www.rfc-editor.org/rfc/rfc8032) §5.1.7, read 2026-10-15 |
-| Bitcoin, Ethereum | Bitcoin relays, and Ethereum takes, only the low s (BIP 146's LOW_S, EIP-2) | `bitcoin/bips`, `ethereum/EIPs`, read 2026-10-31 |
-| `x/crypto/ssh`, OpenSSH, WebAuthn | `x/crypto` refuses a security-key signature without user presence but for a certificate's CA signature, which OpenSSH verifies with no flags read; WebAuthn: "Verify that the UP bit of the flags in authData is set." | `ssh/certs.go` v0.59.0, `sshkey.c` `cert_parse`, [WebAuthn](https://www.w3.org/TR/webauthn-3/) §7.2, read 2026-11-23 |
-| SSH certificates | An unknown extension "MUST ignore it" | `draft-ietf-sshm-cert-03` §2.3, read 2026-11-24 |
+| FIPS 204 | ML-DSA-87 at security category 5 (Table 1); SUF-CMA (§3.1); signing hedged by default, deterministic as an option (§3.4); an empty context string by default (§5.2); pure ML-DSA preferred to HashML-DSA (§5.4) | [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), final August 2024, read 2026-12-16 |
+| RFC 9881 | ML-DSA in X.509: the context string left at its default, empty (§3); HashML-DSA forbidden (§8.3) | [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881), Standards Track, read 2026-12-16 |
+| CNSA 2.0 | NSA selects "ML-DSA-87 [FIPS204] for signing" | [`draft-jenkins-cnsa2-pkix-profile-08`](https://datatracker.ietf.org/doc/html/draft-jenkins-cnsa2-pkix-profile-08) §3, read 2026-12-16 |
+| OpenSSL | ML-DSA-44, ML-DSA-65 and ML-DSA-87 from 3.5, in its default and FIPS providers; no HashML-DSA signing | `EVP_PKEY-ML-DSA(7)`, `EVP_SIGNATURE-ML-DSA(7)`, [docs.openssl.org](https://docs.openssl.org/3.5/man7/EVP_PKEY-ML-DSA/) 3.5, read 2026-12-16 |
+| OpenSSH | ML-DSA only in composites with a classical key: `mldsa44-ed25519` and `mldsa87-p384` | [`ssh-keygen(1)`](https://man.openbsd.org/ssh-keygen.1), read 2026-12-16 |
+| MLS | The label in the signed content: `"MLS 1.0 " + Label` | [RFC 9420](https://www.rfc-editor.org/rfc/rfc9420) §5.1.2, read 2026-12-16 |
 
 **Where ours differs:**
-- One form for the text too, so a signature is one value at every party; `ssh-keygen -Y verify` takes more (Appendix A).
-- RFC 8032's cofactorless equation, Go's and OpenSSL's, where OpenSSH's libsodium build differs (measured 2026-10-20): a library can add a refusal, not widen an equation.
-- S below L by explicit code: OpenSSH refuses S + L only from 10.3p1 on OpenSSL (`266647c5`) and from 10.4p1 on its own code (`7763a38b`) (read 2026-10-15), and an older `ssh-keygen` takes it (measured 2026-10-14).
-- s or n − s, where Bitcoin relays and Ethereum takes the low s alone: `ssh-keygen` wrote the high s in 11 of 16 (measured 2026-10-31), and nothing rests on a signature's bytes (§15.4).
-- User presence on a certificate's own signature too, stricter than OpenSSH and `x/crypto`: the identity is the CA, and a waiver would let a key that needs no touch certify but not revoke.
-- No extension, which the draft has a reader ignore: a Dromas certificate certifies a working key and nothing more.
+- Pure ML-DSA-87, where OpenSSH's ML-DSA types pair it with a classical key: OpenSSH defines no pure ML-DSA type, FIPS 204 and RFC 9881 are final standards that stock OpenSSL 3.5 and later signs and verifies, and CNSA 2.0 names ML-DSA-87 for signing.
+- The empty context string, where FIPS 204 lets an application set one: RFC 9881 leaves it empty, and each statement's tag line and address say what a signature is for, as MLS puts its label in the content.
+- Hedged, as FIPS 204's default, but the test vectors, which OpenSSL signs deterministically so that a vector made again has the same bytes: a verifier verifies both alike (§3.2, §16).
+- One length and no rule on a signature's form, since ML-DSA is SUF-CMA: no party without the key turns one signature into another, and nothing rests on a signature's bytes (§15.4).
+
+**Rejected:**
+- A composite of ML-DSA and a classical key, as OpenSSH's: stock OpenSSL signs none (measured 2026-12-16, OpenSSL 4.1.0, `openssl list -signature-algorithms`).
+- HashML-DSA: RFC 9881 forbids it, and OpenSSL does not sign it.
+- A context string per kind of statement: each statement's tag line already says what it is, and RFC 9881 and MLS keep the label in the content.
 
 ### Key types
 
-**Ours** (§4.1, §7): every identity key type v1.0 defines is mandatory to verify; a mailbox declares the optional sender key types it verifies, and its server refuses a sender it rules out.
+**Ours** (§4.1, §14): ML-DSA-87, the one identity key type v1.0 defines, is mandatory to verify; a type added inside v1 is optional, and arrives with an optional member by which a mailbox declares the identity key types its client verifies, so that a sender of that type writes only to a mailbox that declares it.
 
 | System | What it does | Source |
 |---|---|---|
 | TLS 1.3, JOSE | Mandatory and optional algorithms | RFC 8446 §9.1, RFC 7518 §3.1, read 2026-10-13 |
-| MLS | A KeyPackage lists only non-default types; the default ones "MUST NOT be listed" | [RFC 9420](https://www.rfc-editor.org/rfc/rfc9420) §7.2, read 2026-11-01 |
+| TLS 1.3 | A client advertises the signature algorithms it accepts, in `signature_algorithms` | [RFC 8446](https://www.rfc-editor.org/rfc/rfc8446) §4.2.3, read 2026-12-16 |
+| MLS | A LeafNode's `capabilities` list only non-default types; the default ones "MUST NOT be listed" | [RFC 9420](https://www.rfc-editor.org/rfc/rfc9420) §7.2, read 2026-11-01 and 2026-12-16 |
 
 **Where ours differs:**
 - Declared ahead, as MLS, not on a connection as TLS's `signature_algorithms` (RFC 8446 §4.2.3, read 2026-11-20): a sender and its recipient never connect.
-- Unsigned, where MLS signs its list: §7 says why that suffices.
+- Unsigned, where MLS signs its list: a reader judges a message by the types its own client verifies, never by the list (§14).
 
 ### Post-quantum
 
-**Ours** (§4.2, §15.10): ML-KEM-768 + X25519 is the one prekey type, and signatures stay classical, a post-quantum one being a new identity key type and a new address.
+**Ours** (§3.1, §15.10): every signature is ML-DSA-87, and ML-KEM-768 + X25519 is the one prekey type; there is no recovery key, so a break of ML-DSA-87 is a new identity and a new address for every mailbox.
 
 | System | What it does | Source |
 |---|---|---|
 | Signal | "Authentication in PQXDH is not quantum-secure." | PQXDH revision 3 §4.1, read 2026-11-24 |
-| OpenSSH | `mlkem768x25519-sha256` the default from 10.0, and from 10.1 a warning "when a non post-quantum key agreement scheme is selected"; `ssh-mldsa44-ed25519` a key type of its own from 10.6 | [openssh.org/pq.html](https://www.openssh.org/pq.html), read 2026-11-25; `release-10.6`, read 2026-11-24 |
+| OpenSSH | `mlkem768x25519-sha256` the default from 10.0, and from 10.1 a warning "when a non post-quantum key agreement scheme is selected"; ML-DSA keys only in composites with a classical key | [openssh.org/pq.html](https://www.openssh.org/pq.html), read 2026-11-25; [`ssh-keygen(1)`](https://man.openbsd.org/ssh-keygen.1), read 2026-12-16 |
+| CNSA 2.0 | ML-DSA-87 for signing (§ Signatures) | `draft-jenkins-cnsa2-pkix-profile-08` §3, read 2026-12-16 |
 
 **Where ours differs:**
 - No classical prekey, where OpenSSH falls back to a classical exchange: every client reads the hybrid.
-- A post-quantum signature costs a new address, since an address commits to one identity key (§15.1).
+- Post-quantum signatures, where Signal's authentication is classical, and pure ML-DSA-87 where OpenSSH pairs ML-DSA with a classical key (§ Signatures).
 
 ### Prekeys
 
@@ -391,7 +402,7 @@ Each design decision of Dromas beside the standards and deployed systems that ma
 | S3, Signal | A large binary as the raw body | S3 `PutObject`, Signal-Server `ccc22f9a`, read 2026-10-17 |
 
 **Where ours differs:**
-- Standard base64, not base64url: the alphabet of OpenSSH's key text and SSHSIG's armour, which a client also reads (measured 2026-11-25, OpenSSH 10.5p1).
+- Standard base64, not base64url: the alphabet of PEM ([RFC 7468](https://www.rfc-editor.org/rfc/rfc7468) §2, read 2026-12-16), in which OpenSSL writes a key, and of the `base64` of coreutils and of OpenSSL, which the shell client uses (measured 2026-12-16, GNU coreutils 9.12, OpenSSL 4.1.0).
 - An integer is digits alone, as Go's decoders read, where JSON Schema and ProtoJSON take `1.0` (read 2026-10-15); a magnitude past binary64 is refused, where RFC 7493 §2.2 says SHOULD NOT, since readers part there (measured 2026-10-19).
 - At most 32 deep, under jq 1.7.1's 257 and Go's 10,001 (measured 2026-10-14), so every reader gives one verdict, as RFC 8259 §9 lets an implementation limit depth.
 - A null member is one left out, as a ProtoJSON null "leaves the field unset" (read 2026-10-14): absent has one form.

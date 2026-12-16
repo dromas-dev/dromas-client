@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dromas.sh: the dromas client in stock tools (bash, age, ssh-keygen, curl, jq, iconv and coreutils).
+# dromas.sh: the dromas client in stock tools (bash, OpenSSL, age, curl, jq, iconv and coreutils).
 #
 # The protocol in stock tools, on a mailbox of its own: the proof that a mailbox made of stock tools exchanges messages with a
 # Go mailbox, held to the Go client on the vectors and where a difference would let through a forgery, a replay, a message its keys did not
@@ -18,16 +18,17 @@
 #   bash dromas.sh help [<command>]                this, or a command's lines; --help after a command does the same, and runs nothing
 #   The README has the rest: https://github.com/dromas-dev/dromas-client#readme
 #
-# Or source it at the top of every shell call and call the dr_* functions, which leaves out the command line's refusal of an ssh-keygen that reads no P-256 key or no security key (dr_p256, dr_sk). Agent tools run each command in a fresh
+# Or source it at the top of every shell call and call the dr_* functions, which leaves out the command line's refusal of an openssl with no ML-DSA-87 (dr_openssl). Agent tools run each command in a fresh
 # shell, so all state lives in files in the mailbox's directory, never in variables.
 #
 # It gives up conveniences the Go client has: recv drains once and never waits for a message, and each step runs several
 # programs. And certificates: its own mailbox's identity signs its prekey statements, passes and messages (PROTOCOL.md §5),
-# and it makes no working key. It reads and writes to mailboxes that sign either way. Needs bash >= 4, age >= 1.3 with its age-inspect (the first with post-quantum keys, the one prekey type; Ubuntu to 26.04 and Debian 13
-# ship older, and go install filippo.io/age/cmd/...@v1.3.2 is current), OpenSSH >= 9.1 built with OpenSSL and with security keys, its default (the first to take a
-# certificate's validity and a time to verify at in UTC; without OpenSSL it reads no P-256 key, and without security keys no sk- key, each of which every client verifies), curl >= 8.4.0 (the first whose --max-filesize stops a body of unknown size, which dr_one's fetch relies on),
+# and it makes no working key. It reads and writes to mailboxes that sign either way. Needs bash >= 4, OpenSSL >= 3.5 (the first with ML-DSA-87, which makes and checks every signature; LibreSSL has none),
+# age >= 1.3 with its age-inspect (the first with post-quantum keys, the one prekey type; Ubuntu to 26.04 and Debian 13
+# ship older, and go install filippo.io/age/cmd/...@v1.3.2 is current), curl >= 8.4.0 (the first whose --max-filesize stops a body of unknown size, which dr_one's fetch relies on),
 # jq >= 1.7.1 (1.7.0 can abort on a number a sender writes, CVE-2023-50246; Ubuntu 24.04's fixed jq prints jq-1.7),
-# iconv, find, and coreutils (sha256sum, sha384sum, base64, fold, od, sync). Dates go through jq, never date -d, and base64 is never -w0.
+# iconv, find, and coreutils (sha256sum, base64, od, sync). Dates go through jq, never date -d, and base64 is never -w0.
+# openssl pkeyutl reads what it signs and verifies from files, never stdin, and OpenSSL 3.5 signs no empty file: nothing the protocol signs is empty.
 
 # recipe: setup
 set -o pipefail; umask 077
@@ -36,22 +37,17 @@ DR_SERVER_URL=${DR_SERVER_URL:-https://dromas.dev}
 DR=${DR_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/dromas-sh/${DR_MAILBOX:-default}}   # one mailbox per directory, of this script's own: never the Go client's (its DROMAS_CONFIG and ~/.config/dromas/, dr_ownmailbox), and never the working directory
 DR_VERSION=0.6   # the version of the protocol this script implements, which every request names in Dromas-Version (PROTOCOL.md §11.17): the major and minor of the Go client's release, which task release holds to the minor it releases
 DR_LOCK_WAIT=${DR_LOCK_WAIT:-120}   # how many seconds a command waits for the mailbox's lock while another command of the mailbox holds it: what apt waits for its own lock when no one is at a terminal
-DR_P256='ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBGD+1LolWp0xyWHrdMY1bWjASbiSO2H6bOZpYi5g8p+2eQP+EAi4vJmkGunpVii8ZPLxsgwtfp9Rd6PClNRGIpk='   # a P-256 key, mailbox C's identity in this repo's testdata/vectors/ (RFC 6979 §A.2.5's published test key), for dr_p256 to ask ssh-keygen to read
-dr_p256(){ # → 0 only where this build's ssh-keygen reads a P-256 key. Every client verifies every identity key type the protocol defines, ecdsa-sha2-nistp256 among them (PROTOCOL.md §4.1), and an OpenSSH built without OpenSSL reads none (PROTOCOL.md Appendix A): the script needs one built with it
-  ssh-keygen -l -f - <<< "$DR_P256" > /dev/null 2>&1 || dr_refuse "this ssh-keygen reads no P-256 key, and every client verifies one: the script needs an OpenSSH built with OpenSSL (PROTOCOL.md §4.1)"
-}
-DR_SK='sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIOwXK5OtXlY79JMscOEkUDTDVGfvLv1NZOv4GWg0Z+K/AAAABHNzaDo=
-sk-ecdsa-sha2-nistp256@openssh.com AAAAInNrLWVjZHNhLXNoYTItbmlzdHAyNTZAb3BlbnNzaC5jb20AAAAIbmlzdHAyNTYAAABBBEIlSPiPt4L/teyjdERSxyoeVY+9b3O+XkjpMjLMRcWxbEzRDEy41bihcTnpSILImSVymTQl9BQZq36QpCpJQnIAAAAEc3NoOg=='   # a key of each security-key type, mailboxes E's and D's identities in this repo's testdata/vectors/ (RFC 8032 §7.3's and RFC 9500's published test keys), for dr_sk to ask ssh-keygen to read
-dr_sk(){ # → 0 only where this build's ssh-keygen reads a key of each security-key type. Every client verifies both (PROTOCOL.md §4.1), and an OpenSSH built without security keys reads neither, as one built without OpenSSL reads no sk-ecdsa key (PROTOCOL.md Appendix A): the script needs one built with both
-  local k
-  while read -r k; do ssh-keygen -l -f - <<< "$k" > /dev/null 2>&1 || { dr_refuse "this ssh-keygen reads no ${k%% *} key, and every client verifies one: the script needs an OpenSSH built with security keys and with OpenSSL (PROTOCOL.md §4.1)"; return 1; }; done <<< "$DR_SK"
+dr_openssl(){ # → 0 only where openssl is OpenSSL 3.5 or later, the first with ML-DSA-87, which makes and checks every signature (PROTOCOL.md §3.2): LibreSSL has none
+  local v; v=$(openssl version 2> /dev/null)
+  [[ $v =~ ^OpenSSL\ ([0-9]+)\.([0-9]+)\. ]] && { [ "${BASH_REMATCH[1]}" -gt 3 ] || { [ "${BASH_REMATCH[1]}" -eq 3 ] && [ "${BASH_REMATCH[2]}" -ge 5 ]; }; } ||
+    dr_refuse "this openssl is $(printf '%.40s' "${v:-not there}"), and every signature is ML-DSA-87's: the script needs OpenSSL 3.5 or later (PROTOCOL.md §3.2)"
 }
 dr_out(){ jq -cn --arg type "$1" "${@:2}" '$ARGS.named'; }      # <type> [--arg <name> <text> | --argjson <name> <JSON>]… → one line of JSON on stdout, its type first and then each member in turn, as the Go client prints one: what a command did or met on the way
 dr_err(){ jq -cn --arg m "$*" '{type:"error", detail:$m}' >&2; }      # <words> → the line on stderr that says a command failed, in this script's own words
 dr_refuse(){ dr_err "REFUSED: $*"; return 1; }
 dr_hex(){ [[ $1 =~ ^[0-9a-f]{64}$ ]]; }      # a message's id: the SHA-256 of its ciphertext, 64 lowercase hex
 dr_isaddr(){ [[ $1 =~ ^d_[A-Za-z0-9_-]{64}$ ]]; }      # an address: "d_", the one form of address v1 defines, then 64 characters of unpadded base64url, each string of them the one encoding of 48 bytes (RFC 4648 §5), compared exactly
-dr_address(){ local h; h=$(sha384sum < "$1" | cut -c1-96) && [[ $h =~ ^[0-9a-f]{96}$ ]] || return 1; printf d_; printf "$(printf %s "$h" | sed 's/../\\x&/g')" | base64 | tr -d '\n' | tr '+/' '-_'; }      # <file> → its address: "d_" and the SHA-384 of its bytes in base64url. 48 bytes are 64 characters with no padding to strip
+dr_address(){ local h; h=$(openssl dgst -sha384 -binary < "$1" | base64 | tr -d '\n' | tr '+/' '-_') && [[ $h =~ ^[A-Za-z0-9_-]{64}$ ]] && printf 'd_%s' "$h"; }      # <file> → its address: "d_" and the SHA-384 of its bytes in base64url (PROTOCOL.md §4.2). 48 bytes are 64 characters with no padding to strip
 dr_b64(){ base64 < "$1" | tr -d '\n'; }
 dr_now(){ date -u +%s; }   # the one clock every check reads
 dr_time(){ # <timestamp> → its Unix time, only for exactly YYYY-MM-DDTHH:MM:SSZ naming a real time
@@ -76,7 +72,7 @@ dr_api(){ # <METHOD> <PATH> [body file] [curl args…] → the body on stdout, a
     {detail:("ERROR \($s)" + (if $c != "" then " \($c)" elif $s >= 300 and $s <= 399 then ": a redirect, which this client never follows: the API answers where it is called" else ": an answer this client does not know" end) + (if $c == "client_version_unsupported" then ": this server no longer takes this client'"'"'s version, \($own): upgrade this client" + (if $v != "" then "; the oldest it takes is \($v)" else "" end) else "" end) + (if $q != "" then ": the limit \($q)" else "" end) + (if $u == "mailbox" then ", counted against this mailbox" elif $u == "ip" then ", counted against this machine'"'"'s IP address" else "" end) + (if $w != "" then "; the server asks to wait \($w) seconds" else "" end))}' >&2; return 1
 }
 DR_TYPE='tag:dromas.dev,2026-10-26:errors/'      # an error's type is this and its code, which names the problem and resolves to nothing (PROTOCOL.md §11.3): a code counts only beside its own
-DR_CODES='{"invalid_request":400,"invalid_address":400,"identity_mismatch":400,"invalid_key":400,"invalid_validity_period":400,"certificate_lifetime_too_long":400,"unsupported_key_type":400,"invalid_recipients":400,"invalid_revocation":400,"invalid_pass":401,"pass_expired":401,"certificate_superseded":401,"certificate_revoked":401,"sender_not_registered":403,"sender_revoked":403,"sender_not_allowed":403,"unsupported_sender_key_type":403,"invalid_adopt_key":403,"mailbox_not_found":404,"message_not_found":404,"revocation_not_found":404,"mailbox_already_exists":409,"serial_too_low":409,"concurrent_modification":409,"prekey_superseded":409,"prekey_expired":409,"request_timeout":408,"mailbox_revoked":410,"client_version_unsupported":410,"precondition_failed":412,"content_too_large":413,"rate_limited":429,"fetch_rate_limited":429,"mailbox_full":429,"mailbox_rate_limited":429,"unavailable":503}'      # every code, and its status (PROTOCOL.md §11.3)
+DR_CODES='{"invalid_request":400,"invalid_address":400,"identity_mismatch":400,"invalid_key":400,"invalid_validity_period":400,"certificate_lifetime_too_long":400,"unsupported_key_type":400,"invalid_recipients":400,"invalid_revocation":400,"invalid_pass":401,"pass_expired":401,"certificate_superseded":401,"certificate_revoked":401,"sender_not_registered":403,"sender_revoked":403,"sender_not_allowed":403,"invalid_adopt_key":403,"mailbox_not_found":404,"message_not_found":404,"revocation_not_found":404,"mailbox_already_exists":409,"serial_too_low":409,"concurrent_modification":409,"prekey_superseded":409,"prekey_expired":409,"request_timeout":408,"mailbox_revoked":410,"client_version_unsupported":410,"precondition_failed":412,"content_too_large":413,"rate_limited":429,"fetch_rate_limited":429,"mailbox_full":429,"mailbox_rate_limited":429,"unavailable":503}'      # every code, and its status (PROTOCOL.md §11.3)
 DR_QUOTAS='["polls","calls","sends","renewals","certificates","certificate_revocations","registrations","registrations_range","misses","misses_range","sends_before_pass","sends_before_pass_range","requests","requests_range"]'      # every limit a rate_limited may name in quota_id (PROTOCOL.md §11.5)
 dr_member(){ jq -r --arg m "$1" --argjson known "$2" '.[$m] | strings | select(. as $v | $known | index([$v])) ' "$DR/error.json" 2> /dev/null; }      # <member> <known values, a JSON array> → the last API error's string member, only when it is one of them: a client shows no value it does not know (PROTOCOL.md §11.3)
 dr_status(){ sed -n '1{/^[0-9][0-9][0-9]$/p;}' "$DR/error.meta" 2> /dev/null | grep -vx 000; }      # the status of the last API error. error.meta is what curl's -w read of the final answer, a line each: its status (000 for none), then its Retry-After and its Date, each the first given, trimmed, as Go's Header.Get reads one
@@ -93,7 +89,7 @@ dr_shape(){ # <answer> <mailbox|list|record|receipt|problem> → 0 only for one 
   jq -en --arg k "$2" 'def s: . == null or type == "string"; def n: . == null or (type == "number" and . == floor and . >= 0 and . <= 9007199254740991 and (tostring | test("\\A(0|[1-9][0-9]*)\\z")));
     def record: (.type | . == null or . == "revocation_record") and all(.identity, .revocation_signature, .revoked_certificates, .revoked_certificates_signature; s);
     [inputs] | length == 1 and (.[0] | type == "object" and
-    {mailbox: all(.identity, .prekey, .prekey_signature, .revoked_certificates, .revoked_certificates_signature; s),
+    {mailbox: all(.identity, .prekey, .prekey_signature, .certificate, .certificate_signature, .revoked_certificates, .revoked_certificates_signature; s),
      list: ((.total_count | n) and (.messages | . == null or (type == "array" and all(.[]; . == null or (type == "object" and (.id | s) and (.size | n and (. // 0) <= 16777216)))))),
      record: record,
      receipt: all(.id, .received_at, .expires_at; s),
@@ -103,8 +99,6 @@ dr_bytes(){ # <answer> <member> <file> → the member's bytes into the file, onl
   jq -ejr --arg m "$2" '.[$m] | if . == null then "" else strings end' "$1" > "$3.b64" 2> /dev/null && base64 -d < "$3.b64" > "$3" 2> /dev/null && [ "$(dr_b64 "$3" | sha256sum)" = "$(sha256sum < "$3.b64")" ] || { rm -f "$3.b64"; return 1; }
   rm -f "$3.b64"
 }
-dr_stamp(){ jq -nr --argjson t "$1" '$t | strftime("%Y%m%d%H%M%SZ")'; }      # <Unix time> → the time as ssh-keygen takes one, in UTC
-dr_asc(){ printf %s "$1" | od -An -v -tx1 | tr -d ' \n'; }      # <text> → its bytes in hex
 dr_authed(){ # <Authorization value> <METHOD> <PATH> [body file] [curl args…] → dr_api with that Authorization, which curl reads from a file in the mailbox's directory (-H @file), written under umask 077 and gone after the call: never an argument, which any local user reads in the process list while curl runs
   local r; printf 'Authorization: %s\n' "$1" > "$DR/authorization" || return 1
   dr_api "$2" "$3" "${4-}" -H "@$DR/authorization" "${@:5}"; r=$?
@@ -152,10 +146,10 @@ dr_pass(){ # [new] → the Authorization value of a call as this mailbox, signed
     [ "$(cat "$DR/pass-server" 2> /dev/null)" = "$h" ] && na=$(dr_time "$(sed -n 's/.* not_after="\([^"]*\)".*/\1/p' "$DR/pass" 2> /dev/null)") && [ $((na - $(dr_now))) -gt 30 ] && [ $((na - $(dr_now))) -le 3600 ] && { cat "$DR/pass"; return; }      # more than an hour left: this machine's clock has gone back since it was signed, so a new one, dated by the clock as it is
     [ -s "$DR/serial" ] || dr_refuse "this mailbox has published no prekey: run init, or prekey renew for a mailbox restored from its identity" || return 1
   fi
-  na=$(jq -nr --argjson t "$(dr_now)" '$t + 3600 | todate')      # who is calling, which server, and until when: an hour
-  printf 'dromas-pass-v1\n%s\n%s\n%s\n' "$A" "$h" "$na" | ssh-keygen -q -Y sign -n "dromas-pass-v1:$A" -f "$DR/identity" > "$DR/pass.sig" 2> /dev/null ||
+  na=$(jq -nr --argjson t "$(dr_now)" '$t + 3600 | todate')      # who is calling, under which signer, the identity at rank 0, which server, and until when: an hour
+  printf 'dromas-pass-v1\n%s\n0\n%s\n%s\n' "$A" "$h" "$na" > "$DR/pass.txt" && dr_sign "$DR/pass.txt" "$DR/pass.sig" ||
     dr_refuse "this mailbox's identity did not sign a pass" || return 1
-  printf 'dromas-pass address="%s", not_after="%s", signature="%s"\n' "$A" "$na" "$(dr_b64 "$DR/pass.sig")" > "$DR/pass.new" && printf '%s\n' "$h" > "$DR/pass.new-server" || return 1
+  printf 'dromas-pass address="%s", rank="0", not_after="%s", signature="%s"\n' "$A" "$na" "$(dr_b64 "$DR/pass.sig")" > "$DR/pass.new" && printf '%s\n' "$h" > "$DR/pass.new-server" || return 1
   cat "$DR/pass.new"
   [ -n "${1-}" ] || dr_keeppass
 }
@@ -176,21 +170,20 @@ dr_lock(){ # <command> [args] → runs that dr_ command with $DR/lock, the mailb
   dr_dirs && dr_identity && "$@"; rc=$?
   rmdir "$me/lock"; DR_HELD=$outer; eval "${trap:-trap - EXIT}"; trap - TERM INT HUP; eval "$sigs"; return $rc      # and the caller's own traps back
 }
-dr_ours(){ # [uid] → 0 only where $DR is this user's alone, as the Go client holds its state file and its kept directories (checkPrivateFileAs, checkKeptDirAs in client/keyfile_unix.go), and every other file so too, the identity among them: the Go client reads a key file another user owns under ssh's rule (checkKeyFileAs), and this script judges its identity as one more private file of its mailbox, a difference that lets through none of the five (AGENTS.md § The shell client): $DR and every directory in it owned by this user (or the uid given) or root, and writable by neither group nor others, and every other file in it owned so, with no permission for group or others but on identity.pub and identity.doc, which are public. Whoever can write there could rewrite seen, after which this mailbox takes a replay. One find walk, by -user and -perm, which POSIX defines, where stat -c is GNU's alone. A walk find could not finish is refused too
+dr_ours(){ # [uid] → 0 only where $DR is this user's alone, as the Go client holds its state file and its kept directories (checkPrivateFileAs, checkKeptDirAs in client/keyfile_unix.go), and every other file so too, the identity among them: the Go client reads a key file another user owns under ssh's rule (checkKeyFileAs), and this script judges its identity as one more private file of its mailbox, a difference that lets through none of the five (AGENTS.md § The shell client): $DR and every directory in it owned by this user (or the uid given) or root, and writable by neither group nor others, and every other file in it owned so, with no permission for group or others but on identity.doc, which is public. Whoever can write there could rewrite seen, after which this mailbox takes a replay. One find walk, by -user and -perm, which POSIX defines, where stat -c is GNU's alone. A walk find could not finish is refused too
   local me=${1:-$UID} bad
-  bad=$(find -H "$DR" \( \( ! -user "$me" ! -user 0 \) -o \( -type d \( -perm -020 -o -perm -002 \) \) -o \( ! -type d ! -name identity.pub ! -name identity.doc \( -perm -040 -o -perm -020 -o -perm -010 -o -perm -004 -o -perm -002 -o -perm -001 \) \) \) -print 2> /dev/null) ||
+  bad=$(find -H "$DR" \( \( ! -user "$me" ! -user 0 \) -o \( -type d \( -perm -020 -o -perm -002 \) \) -o \( ! -type d ! -name identity.doc \( -perm -040 -o -perm -020 -o -perm -010 -o -perm -004 -o -perm -002 -o -perm -001 \) \) \) -print 2> /dev/null) ||
     dr_refuse "$DR could not be read whole, to check that it is this user's alone" || return 1
   [ -z "$bad" ] || dr_refuse "$DR, or a directory or file in it, is owned by a user other than this one or root, or others can write a directory in it or have any permission on a private file in it, and whoever can write there could make this mailbox take a replay: if every file in it is yours, run chmod -R go-rwx on it, and otherwise make a mailbox somewhere else"
 }
 dr_ownmailbox(){ [ ! -e "$DR/state" ] || dr_refuse "$DR holds a state file: it is a mailbox of the Go client, which this script never runs, since the two keep their records apart and would undo each other's: set DR_HOME to a directory of this script's own"; }      # whether $DR is a mailbox of this script's, by the one file only the Go client makes
 dr_held(){ [ "${DR_HELD-}" = "$DR" ]; }      # whether this shell holds this mailbox's lock: a command another command runs works under its caller's
 dr_dirs(){ mkdir -p "$DR/prekeys" "$DR/peers" "$DR/inbox" "$DR/refused" "$DR/sent"; }      # the mailbox's directories, made where they are missing, as the Go client's Open makes them: by init, and by every command that writes the mailbox (dr_lock)
-dr_identity(){ # → identity.pub, identity.doc and address, the identity as the mailbox's other files name it: identity.pub made again from the identity where it is missing or empty, then the document and its address, its SHA-384, each written beside and moved into place only where its bytes differ (dr_put), as the Go client's Open writes them. So a mailbox restored from its identity alone gets all three, init run again rewrites nothing a command beside it reads, and a crash leaves no file empty
+dr_identity(){ # → identity.doc and address, the identity as the mailbox's other files name it: the document made again from the identity's key at every command, its public key derived from the seed, and its address, its SHA-384, each written beside and moved into place only where its bytes differ (dr_put), as the Go client's Open writes them. So a mailbox restored from its identity alone gets both, init run again rewrites nothing a command beside it reads, and a crash leaves no file empty
   local a
-  [ -s "$DR/identity.pub" ] || { ssh-keygen -y -f "$DR/identity" < /dev/null > "$DR/id.pub" && dr_put "$DR/id.pub" "$DR/identity.pub"; } || dr_refuse "ssh-keygen cannot read this mailbox's identity, $DR/identity, to make identity.pub" || return 1
-  printf 'dromas-v1\n%s\n' "$(cut -d' ' -f1,2 "$DR/identity.pub")" > "$DR/id.doc" || return 1
-  cmp -s "$DR/id.doc" "$DR/identity.doc" || { { dr_idcheck "$DR/id.doc"; [ $? != 1 ]; } || dr_refuse "this mailbox's identity.pub is not a key an identity document holds: $DR/identity.pub" || return 1; dr_put "$DR/id.doc" "$DR/identity.doc" || return 1; }      # checked before it is written: a document out of form, from an identity.pub that is, would give the mailbox another address
-  a=$(dr_address "$DR/id.doc") && rm -f "$DR/id.doc" "$DR/id.pub" || return 1
+  { printf 'dromas-v1\n' && openssl pkey -in "$DR/identity" -pubout -outform DER < /dev/null 2> /dev/null; } > "$DR/id.doc" || dr_refuse "openssl cannot read this mailbox's identity, $DR/identity" || return 1
+  cmp -s "$DR/id.doc" "$DR/identity.doc" || { dr_idcheck "$DR/id.doc" || dr_refuse "this mailbox's identity is not an ML-DSA-87 key: $DR/identity" || return 1; dr_put "$DR/id.doc" "$DR/identity.doc" || return 1; }      # checked before it is written: the key of another type would give the mailbox a document of a type no client verifies, and its signatures of another length
+  a=$(dr_address "$DR/id.doc") && rm -f "$DR/id.doc" || return 1
   printf '%s\n' "$a" | cmp -s - "$DR/address" || dr_putline "$DR/address" "$a"
 }
 
@@ -211,17 +204,17 @@ dr_prekey(){ # <serial> → prekeys/<serial>.agekey and its statement, signed by
   t=$(dr_now)
   printf 'dromas-prekey-v1\n%s\n0\n%s\n%s\n%s\n' "$A" "$1" "$k" "$(jq -nr --argjson t "$t" --argjson l "$l" '$t + $l | todate')" > "$p.txt" &&
   jq -nr --argjson t "$t" '$t | todate' > "$p.made" &&      # before the signature: a statement is signed once its record is there
-  ssh-keygen -q -Y sign -n "dromas-prekey-v1:$A" -f "$DR/identity" < "$p.txt" > "$p.txt.sig" &&      # stdin to stdout: never a stale .sig
+  dr_sign "$p.txt" "$p.txt.sig" &&      # moved into place whole: never a stale or short .sig
   sync "$p.agekey" "$p.txt" "$p.made" "$p.txt.sig" "$DR/prekeys"      # on disk before any upload publishes the statement: a key lost to a crash after that is a message nobody can read
 }
 dr_init(){ # [--restore] → creates this mailbox, or finishes a half-done init, and registers it, its identity signing its first statement; prints its address and link. The registration carries a pass its identity signs, so the mailbox is in use at once. With --restore, first acknowledges records that do not match prekeys/ (dr_restore), then renews a mailbox registered already; without it, refuses them (dr_matched)
   local check=dr_matched; [ "${1-}" != --restore ] || check=dr_restore
   dr_ownmailbox || return 1
   dr_dirs || return 1
-  [ -s "$DR/identity" ] || { rm -f "$DR/identity" "$DR/identity.pub"; ssh-keygen -q -t ed25519 -N '' -C '' -f "$DR/identity" < /dev/null; } || return 1      # an empty identity, as a crash before the sync below leaves one, is no key, and nothing was registered with it, so it is made again, as the Go client does
+  [ -s "$DR/identity" ] || { rm -f "$DR/identity"; openssl genpkey -algorithm ML-DSA-87 -provparam ml-dsa.output_formats=seed-only -out "$DR/identity" 2> /dev/null; } || dr_refuse "openssl made no ML-DSA-87 key: the script needs OpenSSL 3.5 or later" || return 1      # PKCS #8 of the seed alone, PEM (RFC 9881 §6), as the Go client keeps one. An empty identity, as a crash before the sync below leaves one, is no key, and nothing was registered with it, so it is made again, as the Go client does
   dr_held || { dr_lock dr_init "$@"; return; }      # the rest under the mailbox's lock, from the records' check to the registration's writes, as every command that writes the mailbox runs (dr_lock): a command beside init reads identity.doc and address, and a renewal beside it would sign beside the first statement
   dr_identity && "$check" || return      # identity.doc and address made, and the records held to prekeys/
-  sync "$DR/identity" "$DR/identity.pub" "$DR" || return 1      # the identity on disk before it is registered
+  sync "$DR/identity" "$DR" || return 1      # the identity on disk before it is registered
   [ ! -s "$DR/serial" ] || { [ "${DR_ACKED-}" != true ] || dr_rekey || return; dr_addr; return; }      # registered already; a restore it acknowledged renews at once (dr_restore)
   local A n p h m; A=$(cat "$DR/address")
   n=$(ls "$DR/prekeys" | sed -n 's/\.agekey$//p; s/\.txt\.sig$//p' | sort -n | tail -n 1); [ -n "$n" ] || n=$(dr_now); [ "$n" -ge 1 ] || n=1; p="$DR/prekeys/$n"      # the mailbox's first prekey takes its number as every later one does, from this machine's clock in seconds (dr_renew). An attempt that got as far as a key keeps the number it took, so a registration whose answer was lost is sent again as it was
@@ -241,110 +234,51 @@ dr_dest(){ # <link or address> → the address, "d_" and 64 characters of base64
 }
 
 # recipe: verify a peer
-dr_keycheck(){ # <32 bytes in hex> → 0 only for an Ed25519 key that is a canonical point, not of small order
-  [[ $1 =~ ^[0-9a-f]{64}$ && ! $1 =~ ^(e[d-f]|f[0-9a-f])(ff){30}(7f|ff)$ ]] || return 1      # y >= p: not canonical
-  case $1 in      # the eight points of small order, and the two with x = 0 marked negative
-    0100000000000000000000000000000000000000000000000000000000000000 | 0100000000000000000000000000000000000000000000000000000000000080 | \
-    ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f | ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff | \
-    0000000000000000000000000000000000000000000000000000000000000000 | 0000000000000000000000000000000000000000000000000000000000000080 | \
-    26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05 | 26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85 | \
-    c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a | c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa) return 1 ;;
-  esac
-  age -r "ssh-ed25519 $(printf "$(printf %s "0000000b$(dr_asc ssh-ed25519)00000020$1" | sed 's/../\\x&/g')" | base64 | tr -d '\n')" < /dev/null > /dev/null 2>&1      # a point on the curve: age decodes the key as the Go client's edwards25519 does, and refuses 32 bytes that are no point, which ssh-keygen reads as a key
+DR_MLDSA87=30820a32300b060960864801650304031303820a2100   # the 22 bytes of DER before the key in the SubjectPublicKeyInfo of every ML-DSA-87 key: id-ml-dsa-87, its parameters absent, and a BIT STRING of the 2,592-byte key (PROTOCOL.md §4.1; RFC 9881 §4)
+dr_spki(){ # <file> [bytes to skip] → 0 only for the DER SubjectPublicKeyInfo of an ML-DSA-87 key after those bytes, mldsa87-spki: those 22 bytes, then 2,592, and nothing after. FIPS 204 takes every 2,592-byte string as a key, so a key has no checks, and one key has one form. 2 for other-spki: one DER SEQUENCE of an AlgorithmIdentifier whose OID is not id-ml-dsa-87 and a BIT STRING, and nothing after, as openssl asn1parse reads it, a key of a type this script does not verify. 1 for anything else, id-ml-dsa-87 in another form among it (PROTOCOL.md §4.1)
+  local k=${2:-0} n; n=$(($(wc -c < "$1") - k))
+  [ "$(tail -c +$((k + 1)) "$1" | head -c 22 | od -An -v -tx1 | tr -d ' \n')" = "$DR_MLDSA87" ] && { [ "$n" -eq 2614 ]; return; }
+  tail -c +$((k + 1)) "$1" | openssl asn1parse -inform DER 2> /dev/null | awk -v n="$n" '{ gsub(/[:=]/, " ") } $2 != "d" || $4 != "hl" || $6 != "l" { bad = 1 }
+    NR == 1 { top = $1 == 0 && $3 == 0 && $8 == "cons" && $9 == "SEQUENCE" && $5 + $7 == n } NR > 1 && $3 == 0 { bad = 1 }
+    $3 == 1 { kids = kids " " $8 $9 } $3 == 2 && !seen++ { oid = $8 == "prim" && $9 == "OBJECT" && $10 != "ML-DSA-87" }
+    END { exit bad || !top || kids != " consSEQUENCE primBIT" || !oid }' && return 2      # one object, the whole file, whose two parts are the AlgorithmIdentifier, beginning with its OID, and the BIT STRING; asn1parse refuses bytes after it
+  return 1
 }
-dr_idcheck(){ # <identity document> [address] → 0 only for a two-line document whose key is in its one encoding and passes its type's checks (and hashing to the address, given one). 2 for a well-formed document of a key type this script does not verify: nothing is wrong with it, and nothing it signed can be checked here. 1 for anything else
-  local f=$1 l t fp w
-  l=$(sed -n 2p "$f"); t=${l%% *}
-  [ "$(printf 'dromas-v1\n%s\n' "$l" | sha256sum)" = "$(sha256sum < "$f")" ] || return 1      # exactly the tag line and one more, each ending in LF, and not a byte else: the file against itself rebuilt from its second line. A shell variable drops a NUL, so a test of the variable alone would pass a file that holds one
-  [ -z "${2-}" ] || [ "$(dr_address "$f")" = "$2" ] || return 1
-  # the form every type shares: a key type's name as RFC 4251 §6 writes one (printable ASCII with no comma, and either no at-sign or one followed by a fully qualified domain name, at most 64 characters), one space, and the base64, in its one encoding, of a wire key that begins with that name
-  grep -Eqx '[!-+.-?A-~-]+(@[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+)? [A-Za-z0-9+/]+={0,2}' <<< "$l" && [ ${#t} -le 64 ] && [ "$(printf %s "${l#* }" | base64 -d 2> /dev/null | base64 | tr -d '\n')" = "${l#* }" ] &&
-    [ "$(printf %s "${l#* }" | base64 -d | head -c $((4 + ${#t})) | od -An -v -tx1 | tr -d ' \n')" = "$(printf %08x "${#t}")$(dr_asc "$t")" ] || return 1
-  case $t in ssh-ed25519 | ecdsa-sha2-nistp256 | sk-ssh-ed25519@openssh.com | sk-ecdsa-sha2-nistp256@openssh.com) ;; *) return 2 ;; esac
-  # the key in its one encoding: ssh-keygen reads it, and its fingerprint, the SHA-256 of the key as OpenSSH writes it back, is the SHA-256 of these bytes. ssh-keygen refuses a P-256 point off the curve, compressed, at infinity or with a coordinate not below the field's size, which is all a P-256 key is held to (PROTOCOL.md §4.1). Up to 10.2p1 it also refuses one with a coordinate of 128 bits or fewer, or of the group's order less one or more, which the protocol takes: a known variance (PROTOCOL.md Appendix A)
-  fp=$(ssh-keygen -l -E sha256 -f - <<< "$l" 2> /dev/null | awk '{print $2}') && fp=${fp#SHA256:} && [ -n "$fp" ] &&
-    [ "$(printf '%s=' "$fp" | base64 -d | od -An -v -tx1 | tr -d ' \n')" = "$(printf %s "${l#* }" | base64 -d | sha256sum | cut -c1-64)" ] || return 1
-  w=$(printf %s "${l#* }" | base64 -d | od -An -v -tx1 | tr -d ' \n')      # the wire key, in hex, which ssh-keygen has read field by field
-  case $t in      # then the type's own checks: an Ed25519 key canonical and not of small order; a security key's, its plain type's, and its last field, the application, exactly "ssh:" (PROTOCOL.md §4.1). Its other fields have one length each, so the key's whole length and its last 8 bytes hold the application to those 4 bytes, a NUL after them refused
-    ssh-ed25519) dr_keycheck "${w: -64}" ;;
-    sk-ssh-ed25519@openssh.com) [ ${#w} -eq 148 ] && [ "${w: -16}" = 000000047373683a ] && dr_keycheck "${w:68:64}" ;;      # the point at bytes 34 to 65, after the type's name
-    sk-ecdsa-sha2-nistp256@openssh.com) [ ${#w} -eq 254 ] && [ "${w: -16}" = 000000047373683a ] ;;
-  esac
+dr_idcheck(){ # <identity document> [address] → 0 only for "dromas-v1", LF, and the SubjectPublicKeyInfo of an ML-DSA-87 key, mldsa87-spki, and not a byte else (and hashing to the address, given one): 2,624 bytes, the first 32 the same in every document (PROTOCOL.md §4.1). 2 for the tag line and other-spki, a well-formed document of a key type this script does not verify: nothing is wrong with it, and nothing it signed can be checked here. 1 for anything else
+  [ "$(head -c 10 "$1" | od -An -v -tx1 | tr -d ' \n')" = 64726f6d61732d76310a ] || return 1      # dromas-v1 and LF, as bytes
+  [ -z "${2-}" ] || [ "$(dr_address "$1")" = "$2" ] || return 1
+  dr_spki "$1" 10
 }
-dr_blob(){ # <signature file> → the SSHSIG blob it armors, in hex, only for armour in its one form, the bytes ssh-keygen -Y sign and the Go client write (PROTOCOL.md §3.2), and at most 1101 bytes, the bound on a signature (PROTOCOL.md §3.2): the BEGIN line, the base64 of the blob in its one encoding in lines of 70 characters, the END line, each ending in LF, and nothing before or after. The file is compared, as bytes, with the armour written back from the blob it holds, as the Go client's Dearmor compares it: any other form, CRLF, whitespace or a NUL among them, is refused. 1 for anything else
-  local t h
-  [ "$(wc -c < "$1")" -le 1101 ] || return 1
-  t=$(sed '1d;$d' "$1" | tr -d '\n')      # what lies between the first line and the last, read as text: whatever it drops or a file holds besides, the comparison below refuses
-  [[ $t =~ ^[A-Za-z0-9+/]+={0,2}$ ]] && h=$(printf %s "$t" | base64 -d 2> /dev/null | od -An -v -tx1 | tr -d ' \n') && [ -n "$h" ] || return 1
-  [ "$(printf %s "$t" | base64 -d | base64 | tr -d '\n')" = "$t" ] || return 1      # the base64 in its one encoding: padded, and the unused bits of the last character zero
-  [ "$({ printf -- '-----BEGIN SSH SIGNATURE-----\n'; printf %s "$t" | fold -w 70; printf -- '\n-----END SSH SIGNATURE-----\n'; } | sha256sum)" = "$(sha256sum < "$1")" ] || return 1      # the armour written back, byte for byte
-  printf %s "$h"
+dr_sign(){ # <file> <signature file> → this mailbox's identity's signature over the file's bytes: ML-DSA-87, hedged, with the empty context string, OpenSSL's defaults (PROTOCOL.md §3.2), moved into place only once it is whole, exactly 4,627 bytes. openssl does not check its write: a full disk would leave it short
+  openssl pkeyutl -sign -rawin -inkey "$DR/identity" -in "$1" -out "$2.new" < /dev/null 2> /dev/null && [ "$(wc -c < "$2.new")" -eq 4627 ] && mv "$2.new" "$2" || { rm -f "$2.new"; return 1; }
 }
-dr_mpint(){ [[ $1 =~ ^(0[1-9a-f]|[1-7][0-9a-f]|00[89a-f][0-9a-f])([0-9a-f]{2})*$ ]]; }      # <an mpint's bytes, in hex> → 0 only for a positive number written minimally (RFC 4251 §5): no byte before its first but the one zero a set high bit needs
-dr_sigform(){ # <an SSH signature, in hex: its type as a string, then its bytes as one> → 0 only for one in its one form (PROTOCOL.md §3.2), and nothing after it: of type ssh-ed25519, 64 bytes whose S is below the group's order L (RFC 8032 §5.1.7: ssh-keygen before the cut PROTOCOL.md Appendix A gives takes one with L added to S); or of type ecdsa-sha2-nistp256, its bytes r and s, each a minimal mpint (dr_mpint), and nothing after them, s either of its two values, both of which ECDSA takes; or of a security key's type, sk-ssh-ed25519@openssh.com or sk-ecdsa-sha2-nistp256@openssh.com, its plain type's bytes in their one form, then exactly five bytes, the flags and the counter, whose flags claim a user was present (bit 0x01). ssh-keygen -Y verify takes flags without it, and a webauthn-sk-ecdsa-sha2-nistp256@openssh.com signature for an sk-ecdsa key, which are refused here (PROTOCOL.md Appendix A); no other flag, and never the counter, is read. Whether it verifies is ssh-keygen's. 1 for anything else
-  local x=$1 o=0 l v t g s="" i a b L=1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed
-  dr_str && t=$v && dr_str && g=$v || return 1
-  case $t in
-    "$(dr_asc sk-ssh-ed25519@openssh.com)") t=$(dr_asc ssh-ed25519); [ $((${#x} - o)) -eq 10 ] && (( 16#${x:o:2} & 1 )) || return 1 ;;      # the flags and the counter, and nothing after them
-    "$(dr_asc sk-ecdsa-sha2-nistp256@openssh.com)") t=$(dr_asc ecdsa-sha2-nistp256); [ $((${#x} - o)) -eq 10 ] && (( 16#${x:o:2} & 1 )) || return 1 ;;
-    *) [ "$o" -eq "${#x}" ] || return 1 ;;
-  esac
-  if [ "$t" = "$(dr_asc ssh-ed25519)" ]; then
-    [ ${#g} -eq 128 ] || return 1
-    for ((i = 126; i >= 64; i -= 2)); do s+=${g:i:2}; done      # S is the signature's last 32 bytes, little-endian: here it is read the other way round, to compare with L
-    for i in 0 8 16 24 32 40 48 56; do a=$((16#${s:i:8})); b=$((16#${L:i:8})); [ "$a" -lt "$b" ] && return 0; [ "$a" -gt "$b" ] && return 1; done
-    return 1
-  fi
-  [ "$t" = "$(dr_asc ecdsa-sha2-nistp256)" ] || return 1
-  x=$g; o=0
-  dr_str && dr_mpint "$v" && dr_str && dr_mpint "$v" && [ "$o" -eq "${#x}" ]
+dr_verify(){ # <the signer's SubjectPublicKeyInfo, which dr_spki took as ML-DSA-87's> <signed bytes> <signature> → 0 only for a signature of exactly 4,627 bytes, the length of an ML-DSA-87 signature, refused before it is verified (PROTOCOL.md §3.2), that verifies under that key over those bytes with the empty context string. openssl verifies under whatever ML-DSA parameter set a key names, so the key's type is its caller's to hold (PROTOCOL.md Appendix A)
+  [ "$(wc -c < "$3")" -eq 4627 ] && openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey "$1" -in "$2" -sigfile "$3" < /dev/null > /dev/null 2>&1
 }
-dr_sshsig(){ # <signature file> → 0 only for a signature dr_blob reads whose blob is an SSHSIG in its one form (PROTOCOL.md §3.2): "SSHSIG", version 1, the signing key, the namespace, an empty reserved field, sha512, and the signature in its one form (dr_sigform), with nothing after. It leaves the blob in x, its signing key in k and its namespace in ns, each in hex, for its caller, whose locals they are: the key's one form is its caller's to hold (the identity's, byte for byte, or a certificate's, dr_cert), and so is the namespace
-  local o=20 l v
-  x=$(dr_blob "$1") && [ "${x:0:20}" = 53534853494700000001 ] || return 1      # "SSHSIG", version 1
-  dr_str && k=$v && dr_str && ns=$v && dr_str && [ -z "$v" ] && dr_str && [ "$v" = "$(dr_asc sha512)" ] && dr_str && dr_sigform "$v" && [ "$o" -eq "${#x}" ]      # the signing key, the namespace, reserved, the hash, the signature: and nothing after
+dr_certkey(){ # <certificate statement> → 0 only for six lines, each ending in LF and holding no NUL, the first its tag, whose line 6 is the base64, in its one encoding, of an ML-DSA-87 key's SubjectPublicKeyInfo, left in $DR/cert.spki: how a reader learns the type of the key that signed, before it takes the signature (PROTOCOL.md §9.2). 4 where line 6 is other-spki, a working key of a type this script does not verify. 1 for anything else. The other lines are dr_cert's
+  local L
+  mapfile -t L < "$1"
+  [ "$(printf '%s\n' "${L[@]}" | sha256sum)" = "$(sha256sum < "$1")" ] && [ ${#L[@]} -eq 6 ] && [ "${L[0]}" = dromas-cert-v1 ] || return 1      # the file against itself rebuilt from its lines: every line ends in LF, and nothing is in it that a shell variable drops (a NUL)
+  [[ ${L[5]} =~ ^[A-Za-z0-9+/]+={0,2}$ ]] && printf %s "${L[5]}" | base64 -d > "$DR/cert.spki" 2> /dev/null && [ "$(dr_b64 "$DR/cert.spki")" = "${L[5]}" ] || return 1      # padded, and the unused bits zero: what encoding the bytes again gives back
+  dr_spki "$DR/cert.spki"; case $? in 0) ;; 2) return 4 ;; *) return 1 ;; esac
 }
-dr_cert(){ # <signature> <identity document> <address> → "<serial> <valid after> <valid before>", as Unix times, for the certificate the signature carries, only if it is in its one form (below, PROTOCOL.md §5.2) and names that identity as its signer. Its fields are read from its bytes, in order: ssh-keygen -Y verify takes a certificate with a critical option, an extension or bytes in its reserved field, and checks no key id. Whether the identity's signature on it is good, and whether it holds now, are dr_signed's
-  local x o=20 l v k ns n a b t      # x: the bytes being read, in hex; o: how far into them; v: the field just read
-  dr_sshsig "$1" || return 1; x=$k; o=0      # the signing key: here, the certificate
-  dr_str && t=$v && dr_str && [ ${#v} -eq 64 ] || return 1      # the certificate's type, then the nonce: 32 bytes, as every maker writes one
-  case $t in      # the working key, of a type every identity certifies (PROTOCOL.md §4.1), in k as its wire key: an Ed25519 key held to that type's key checks, or a P-256 key of curve nistp256 and an uncompressed point, which ssh-keygen -Y verify holds to the curve
-    "$(dr_asc ssh-ed25519-cert-v01@openssh.com)") dr_str && dr_keycheck "$v" && k=0000000b$(dr_asc ssh-ed25519)00000020$v || return 1 ;;
-    "$(dr_asc ecdsa-sha2-nistp256-cert-v01@openssh.com)") dr_str && [ "$v" = "$(dr_asc nistp256)" ] && dr_str && [[ $v =~ ^04[0-9a-f]{128}$ ]] && k=00000013$(dr_asc ecdsa-sha2-nistp256)00000008$(dr_asc nistp256)00000041$v || return 1 ;;
-    *) return 1 ;;
-  esac
-  dr_u64 && n=$v && [ "$n" -ge 1 ] && [ "$n" -le 9007199254740991 ] || return 1      # the serial: from 1 to 2^53 - 1, as a prekey's
-  [ "${x:o:8}" = 00000001 ] || return 1; o=$((o + 8))      # a user certificate
-  dr_str && [ "$v" = "$(dr_asc dromas-cert-v1)" ] || return 1      # the key id
-  dr_str && [ "$v" = "$(printf %08x ${#3})$(dr_asc "$3")" ] || return 1      # exactly one principal: the address
-  dr_u64 && a=$v && dr_u64 && b=$v && [ "$a" -le 253402300799 ] && [ "$b" -le 253402300799 ] && [ $((b - a)) -le 3891600 ] || return 1      # valid after, valid before: each at or before 9999-12-31T23:59:59Z, so forever is refused for its form, never as not begun or not ended, and running at most 45 days and an hour (3891600 seconds), the Go client's protocol.MaxCertificateLifetime
-  dr_str && [ -z "$v" ] || return 1      # no critical option: one a verifier does not know is refused, and none is known here
-  dr_str && [ -z "$v" ] && dr_str && [ -z "$v" ] || return 1      # no extension, and an empty reserved field
-  dr_str && [ "$v" = "$(dr_idkey "$2")" ] && [ "$v" != "$k" ] || return 1      # signed by the identity's key, byte for byte, which is never the key certified: SSHSIG signs no signing key, so the identity's own signature on a statement, rank 0, wrapped in a certificate of the identity's key above N, would otherwise rank at that certificate's serial, above the statements under certificates it stands below (PROTOCOL.md §5.2)
-  dr_str && dr_sigform "$v" && [ "$o" -eq "${#x}" ] || return 1      # the identity's signature on it, in its one form, and nothing after
-  echo "$n $a $b"
+dr_cert(){ # <certificate statement> <its signature> <identity document> <address> → "<serial> <valid after> <valid before>", as Unix times, only for a certificate of that address in its one form, by every rule of PROTOCOL.md §7 but its dates: its working key ML-DSA-87's (dr_certkey) and never the identity's, the address, a serial from 1 to 2^53 - 1, two times, at most 45 days and an hour (3891600 seconds, the Go client's protocol.MaxCertificateLifetime) from one to the other, and the identity's own signature over it. Its working key is left in $DR/cert.spki. Whether it holds at a time is dr_signed's. 4 for a working key of a type this script does not verify; 1 for anything else
+  local L a b
+  dr_certkey "$1" || return
+  mapfile -t L < "$1"
+  [ "${L[1]}" = "$4" ] && [[ ${L[2]} =~ ^[1-9][0-9]{0,15}$ ]] && [ "${L[2]}" -le 9007199254740991 ] && a=$(dr_time "${L[3]}") && b=$(dr_time "${L[4]}") || return 1      # the principal, the serial, valid after, valid before
+  ! tail -c +11 "$3" | cmp -s - "$DR/cert.spki" || return 1      # never the identity key: the identity's own signature would otherwise read as a certificate's, ranked at its serial
+  tail -c +11 "$3" > "$DR/key.spki" && dr_verify "$DR/key.spki" "$1" "$2" || return 1      # signed by the identity, the key after the document's tag line
+  [ $((b - a)) -le 3891600 ] && echo "${L[2]} $a $b"      # forever is refused for its form, never as not begun or not ended: a time is at or before 9999-12-31T23:59:59Z (dr_time)
 }
-dr_str(){ [[ ${x:o:8} =~ ^[0-9a-f]{8}$ ]] || return 1; l=$((16#${x:o:8} * 2)); [ $((o + 8 + l)) -le ${#x} ] || return 1; v=${x:o+8:l}; o=$((o + 8 + l)); }      # dr_cert's: the next length-prefixed string of x, in hex, into v
-dr_u64(){ [[ ${x:o:16} =~ ^[0-7][0-9a-f]{15}$ ]] || return 1; v=$((16#${x:o:16})); o=$((o + 16)); }      # dr_cert's: the next 64-bit number of x into v. One with its top bit set is no time and no serial here
-dr_idkey(){ sed -n 2p "$1" | cut -d' ' -f2 | base64 -d | od -An -v -tx1 | tr -d ' \n'; }      # <identity document> → its key as the SSH wire writes it, in hex: what a signature by the identity itself carries as its signing key, byte for byte
-dr_rank(){ # <signature> <identity document> <address> [namespace] → the rank of its signer (PROTOCOL.md §5), read from the SSHSIG blob in its one form (dr_sshsig): 0 for the identity's own key, byte for byte, and the serial of a certificate of that identity in its one form (dr_cert). With a namespace, only for a blob in exactly that namespace, as the signature was made: ssh-keygen -Y verify compares one as a C string, which ends at a NUL. 1 for a signing key of neither form, a bare working key among them. Whether the signature verifies is dr_signed's
-  local x k ns r
-  dr_sshsig "$1" && { [ -z "${4-}" ] || [ "$ns" = "$(dr_asc "$4")" ]; } || return 1
-  [ "$k" != "$(dr_idkey "$2")" ] || { echo 0; return 0; }
-  r=$(dr_cert "$1" "$2" "$3") && echo "${r%% *}"
-}
-dr_signed(){ # <address> <identity document> <namespace> <signature> <message> [at] → the rank of its signer (dr_rank), only for a signature by that identity's own key, or by a working key under a certificate of it that holds at the time given (now, without one): begun and not ended. 1 otherwise; 2 when all that fails is that the certificate has ended, 3 that it has not begun. Whether the address's revocation of certificates covers that signer is dr_certrevoked's
-  local A=$1 r n a b t=${6:-$(dr_now)}
-  n=$(dr_rank "$4" "$2" "$A" "$3") || return 1
-  if [ "$n" = 0 ]; then
-    printf '%s %s\n' "$A" "$(sed -n 2p "$2")" > "$DR/signers"      # ONE line, built from checked bytes, chosen by the signing key's form: the identity's own key, with no cert-authority
-    ssh-keygen -Y verify -f "$DR/signers" -I "$A" -n "$3" -s "$4" < "$5" > /dev/null 2>&1 && echo 0; return
-  fi
-  r=$(dr_cert "$4" "$2" "$A") || return 1; read -r n a b <<< "$r"
-  printf '%s cert-authority %s\n' "$A" "$(sed -n 2p "$2")" > "$DR/signers"      # ONE line, the other form's: only a certificate this identity signed, for this address
-  ssh-keygen -Y verify -f "$DR/signers" -I "$A" -n "$3" -s "$4" -O verify-time="$(dr_stamp $((a > 0 ? a : 1)))" < "$5" > /dev/null 2>&1 || return 1      # the two signatures, the identity's on the certificate and the working key's on the message, judged where the certificate begins (a second in, for one that begins at 0: ssh-keygen takes no verify-time of 0); the time is the next line's. How long one runs is bounded in dr_cert (PROTOCOL.md §5.2)
+dr_signed(){ # <address> <identity document> <signature> <signed bytes> <certificate> <its signature> [at] → the rank of the signer, by PROTOCOL.md §5.4: 0 for the identity's own key where neither certificate file holds anything, or else the serial of that certificate (dr_cert), valid at the time given (now, without one): begun and not ended, checked last of its rules, and its working key's signature. The signature is exactly 4,627 bytes, refused before anything else is checked. 1 otherwise; 2 when all that fails is that the certificate has ended, 3 that it has not begun; 4 for a certificate of a working key of a type this script does not verify. Whether the address's revocation of certificates covers that signer is dr_certrevoked's, and whether a rank the signed object names is this one, its caller's
+  local r n a b t=${7:-$(dr_now)}
+  { [ -s "$5" ]; r=$?; [ -s "$6" ]; [ $? = $r ]; } || return 1      # a certificate travels with the identity's signature over it, or neither does
+  [ "$(wc -c < "$3")" -eq 4627 ] || return 1      # step 1: the length of the key type's signatures, ML-DSA-87's for either signer, before the certificate is read
+  if [ ! -s "$5" ]; then tail -c +11 "$2" > "$DR/key.spki" && dr_verify "$DR/key.spki" "$4" "$3" && echo 0; return; fi      # step 2: the identity's own key, the document's after its tag line
+  r=$(dr_cert "$5" "$6" "$2" "$1") || return; read -r n a b <<< "$r"      # step 3
   [ "$a" -le "$t" ] || return 3; [ "$t" -lt "$b" ] || return 2
-  echo "$n"
+  dr_verify "$DR/cert.spki" "$4" "$3" && echo "$n"      # step 4, under the working key
 }
 dr_certrevoked(){ # <address> <its signer's rank> → 0 if the address's identity has revoked that signer, by what this mailbox holds: a certificate at or below the serial the revocation of its certificates runs through (PROTOCOL.md §5.1, §10.2). 1 if not: the identity, rank 0, which no revocation of certificates covers, or a certificate above what is kept, or nothing kept. 3 if what is kept does not verify
   local x
@@ -362,9 +296,9 @@ dr_bech32(){ # <string> → its human-readable part, only for a Bech32 string (B
   ((chk == 1 && c < 5 && (k & m) == 0)) || return 1
   printf '%s\n' "$h"
 }
-dr_prekeycheck(){ # <statement> <signature> <address> <identity document> → "<serial> <age recipient> <not_after as Unix time> <its signer's rank>" only for six LF-ended lines naming that address and its signer's rank, signed by its identity or by a working key its identity certified (dr_signed), holding a key age will encrypt to; otherwise the reason, and 1. Whether the address's identity has revoked that signer is the caller's (dr_certrevoked). 2, with the reason, for one good in every other way whose key is a well-formed age recipient of a type this script cannot encrypt to: its Bech32 human-readable part begins age and is not the hybrid's age1pq, X25519's age among them. Nothing is wrong with such a statement (PROTOCOL.md §6), so its key's type is the last thing checked
+dr_prekeycheck(){ # <statement> <signature> <address> <identity document> <certificate> <its signature> → "<serial> <age recipient> <not_after as Unix time> <its signer's rank>" only for six LF-ended lines naming that address and its signer's rank, signed by its identity, with no certificate beside it, or by a working key under the certificate beside it, which its identity made at that rank (dr_signed), holding a key age will encrypt to; otherwise the reason, and 1. Whether the address's identity has revoked that signer is the caller's (dr_certrevoked). 2, with the reason, for one good in every other way whose key is a well-formed age recipient of a type this script cannot encrypt to: its Bech32 human-readable part begins age and is not the hybrid's age1pq, X25519's age among them. Nothing is wrong with such a statement (PROTOCOL.md §6), so its key's type is the last thing checked
   local p=$1 B=$3 s k na c L
-  c=$(dr_signed "$B" "$4" "dromas-prekey-v1:$B" "$2" "$p"); case $? in 0) ;;
+  c=$(dr_signed "$B" "$4" "$2" "$p" "$5" "$6"); case $? in 0) ;;
     2) echo "$B's prekey: the certificate the prekey is signed under has ended"; return 1 ;;
     3) echo "$B's prekey: the certificate the prekey is signed under has not begun, by the clock that checked it"; return 1 ;;
     *) echo "$B's prekey is not signed by its identity, or by a working key its identity certified under a certificate that holds now"; return 1 ;;
@@ -372,7 +306,7 @@ dr_prekeycheck(){ # <statement> <signature> <address> <identity document> → "<
   mapfile -t L < "$p"
   [ "$(printf '%s\n' "${L[@]}" | sha256sum)" = "$(sha256sum < "$p")" ] && [ ${#L[@]} -eq 6 ] && [ "${L[0]}" = dromas-prekey-v1 ] && [ "${L[1]}" = "$B" ] ||      # the file against itself rebuilt from its lines: every line ends in LF, and nothing is in it that a shell variable drops (a NUL)
     { echo "the prekey statement is not $B's: six lines, each ending in LF"; return 1; }
-  [ "${L[2]}" = "$c" ] || { echo "$B's prekey statement names a rank that is not its signer's"; return 1; }      # compared as text: its signer's rank as dr_signed writes it, so no other form of that number passes (PROTOCOL.md §6)
+  [ "${L[2]}" = "$c" ] || { echo "$B's prekey statement names a rank that is not its signer's"; return 1; }      # its signer, compared as text with the rank dr_signed found, so no other form of that number passes: 0 with no certificate beside it, or that certificate's serial (PROTOCOL.md §5.2)
   s=${L[3]}; [[ $s =~ ^[1-9][0-9]{0,15}$ ]] && [ "$s" -le 9007199254740991 ] || { echo "$B's prekey serial is malformed"; return 1; }      # from 1 to 2^53 - 1, as every serial is written
   na=$(dr_time "${L[5]}") || { echo "$B's prekey has no valid not_after"; return 1; }
   k=${L[4]}
@@ -398,17 +332,18 @@ dr_resolve(){ # <address> [the mailbox dr_lookup read] → prints "<serial> <age
       dr_refuse "the server's answer for $B is not one this client reads: one JSON object, each byte field base64" || return 1
     dr_take "$B"; [ $? != 3 ] || dr_refuse "what this mailbox keeps about $B does not verify, or could not be written" || return 1
   fi
-  dr_shape "$DR/peer.json" mailbox && dr_bytes "$DR/peer.json" identity "$DR/new.doc" && dr_bytes "$DR/peer.json" prekey "$DR/peer.txt" && dr_bytes "$DR/peer.json" prekey_signature "$DR/peer.sig" ||
+  dr_shape "$DR/peer.json" mailbox && dr_bytes "$DR/peer.json" identity "$DR/new.doc" && dr_bytes "$DR/peer.json" prekey "$DR/peer.txt" && dr_bytes "$DR/peer.json" prekey_signature "$DR/peer.sig" &&
+    dr_bytes "$DR/peer.json" certificate "$DR/peer.cert" && dr_bytes "$DR/peer.json" certificate_signature "$DR/peer.csig" ||
     dr_refuse "the server's answer for $B is not one this client reads: one JSON object, each byte field base64" || return 1
   f="$d/identity.doc"      # a pin always wins
   [ -e "$f" ] || { f="$DR/new.doc"; [ -s "$f" ] || dr_refuse "no identity for $B in the response" || return 1; }
   [ "$(dr_address "$f")" = "$B" ] || dr_refuse "the identity the server sent does not hash to $B" || return 1
   dr_idcheck "$f"; case $? in 0) ;;
     2) dr_refuse "$B's identity is of a key type this script does not verify, so nothing it signs can be checked here and nothing is sent"; return 1 ;;
-    *) dr_refuse "$B's identity is not a two-line identity document in the one form of its key type, with a valid key"; return 1 ;;
+    *) dr_refuse "$B's identity is not an identity document: its tag line, then an ML-DSA-87 key's SubjectPublicKeyInfo in its one form"; return 1 ;;
   esac
   [ -s "$DR/peer.txt" ] && [ -s "$DR/peer.sig" ] || dr_refuse "no prekey for $B in the response" || return 1
-  r=$(dr_prekeycheck "$DR/peer.txt" "$DR/peer.sig" "$B" "$f"); case $? in 0) ;;
+  r=$(dr_prekeycheck "$DR/peer.txt" "$DR/peer.sig" "$B" "$f" "$DR/peer.cert" "$DR/peer.csig"); case $? in 0) ;;
     2) jq -cn --arg m "REFUSED: $r" '{type:"error", code:"unsupported_prekey_type", detail:$m}' >&2; return 1 ;;      # a refusal with a code of its own: nothing is wrong with the statement
     *) dr_refuse "$r"; return 1 ;;
   esac
@@ -423,7 +358,7 @@ dr_resolve(){ # <address> [the mailbox dr_lookup read] → prints "<serial> <age
   dr_meet "$B" "$f" && dr_putline "$d/serial" "$s" && dr_putline "$d/rank" "$c" || return 1      # the floor is the latest (c, p) seen on a statement that verified (PROTOCOL.md §6), so a statement refused below as ended still stops an earlier one
   [ "$na" -gt "$(dr_now)" ] || dr_refuse "$B's prekey has expired: its owner must publish a new one" || return 1
   [ "$na" -le $(($(dr_now) + 8*86400 + 3600)) ] || dr_refuse "$B's prekey ends further ahead than any server takes, 8 days and an hour" || return 1      # a statement no server takes, so a stolen working key's statement lasts no longer than an honest one (PROTOCOL.md §6)
-  h=$(sha256sum < "$DR/peer.txt" | cut -c1-64) && dr_hex "$h" || return 1      # the statement's bytes as served, never its signature, which another encoding of an ECDSA signature changes (PROTOCOL.md §11.10)
+  h=$(sha256sum < "$DR/peer.txt" | cut -c1-64) && dr_hex "$h" || return 1      # the statement's bytes as served, never its signature or its certificate (PROTOCOL.md §11.10)
   dr_put "$DR/peer.txt" "$d/prekey.txt" && dr_put "$DR/peer.sig" "$d/prekey.sig" || return 1      # the statement accepted, recorded only after every check passed
   echo "$s $k $c $h"
 }
@@ -433,11 +368,8 @@ dr_putout(){ local d; d=$(dirname "$1") && "${@:2}" > "$1.new" && sync "$1.new" 
 dr_meet(){ local d="$DR/peers/$1"; mkdir -p "$d" && { [ -e "$d/identity.doc" ] || dr_put "$2" "$d/identity.doc"; }; }      # <address> <its checked identity document> → pinned, unless it is already: called only for an identity that signed something this mailbox verified
 
 # recipe: revocation
-dr_revcheck(){ # <address> <identity document> <signature> → 0 only for a revocation of that address: the document hashes to it and is one this script verifies, and the signature is that identity's OWN over the fixed statement. The signers line names the identity's key with no cert-authority, so a working key's signature, which carries a certificate, is not taken: a working key can be stolen without the identity, and must not end the address
-  local x k ns
-  dr_idcheck "$2" "$1" && dr_sshsig "$3" && [ "$k" = "$(dr_idkey "$2")" ] && [ "$ns" = "$(dr_asc "dromas-revoke-v1:$1")" ] || return 1      # in its one form: the identity's key byte for byte, in exactly its namespace
-  printf '%s %s\n' "$1" "$(sed -n 2p "$2")" > "$DR/signers"
-  printf 'dromas-revoke-v1\n%s\n' "$1" | ssh-keygen -Y verify -f "$DR/signers" -I "$1" -n "dromas-revoke-v1:$1" -s "$3" > /dev/null 2>&1
+dr_revcheck(){ # <address> <identity document> <signature> → 0 only for a revocation of that address: the document hashes to it and is one this script verifies, and the signature is that identity's OWN over the fixed statement, built here from the address (PROTOCOL.md §10.1). It is verified under the identity's key alone, so a working key's signature is not taken: a working key can be stolen without the identity, and must not end the address
+  dr_idcheck "$2" "$1" && printf 'dromas-revoke-v1\n%s\n' "$1" > "$DR/revoke.stmt" && tail -c +11 "$2" > "$DR/key.spki" && dr_verify "$DR/key.spki" "$DR/revoke.stmt" "$3"
 }
 dr_gone(){ # <address> → 0 if this mailbox holds a revocation of it: peers/<address>/revoke.sig beside its pinned identity, or revoked.sig for this mailbox's own. It is checked again each time. 1 if none is kept. 3 if one is kept and does not verify: a fault of this mailbox, never a quiet "not revoked"
   local d="$DR/peers/$1/identity.doc" s="$DR/peers/$1/revoke.sig"
@@ -445,11 +377,9 @@ dr_gone(){ # <address> → 0 if this mailbox holds a revocation of it: peers/<ad
   [ -e "$s" ] || return 1
   dr_revcheck "$1" "$d" "$s" || return 3
 }
-dr_certscheck(){ # <address> <identity document> <statement> <signature> → the serial it revokes through, only for a revocation of that address's certificates: signed by its identity's OWN key, as a revocation of the address is (no cert-authority, so a certificate cannot revoke another, or itself), and in its one exact form, the tag, the address and a serial, each on a line ending in LF, and nothing else. The serial is from 1 to 2^53 - 1 with no leading zero, compared by bash, whose numbers are exact there where awk's are not
-  local L x k ns
-  dr_idcheck "$2" "$1" && dr_sshsig "$4" && [ "$k" = "$(dr_idkey "$2")" ] && [ "$ns" = "$(dr_asc "dromas-revoke-certs-v1:$1")" ] || return 1      # in its one form: the identity's key byte for byte, in exactly its namespace
-  printf '%s %s\n' "$1" "$(sed -n 2p "$2")" > "$DR/signers"
-  ssh-keygen -Y verify -f "$DR/signers" -I "$1" -n "dromas-revoke-certs-v1:$1" -s "$4" < "$3" > /dev/null 2>&1 || return 1
+dr_certscheck(){ # <address> <identity document> <statement> <signature> → the serial it revokes through, only for a revocation of that address's certificates: signed by its identity's OWN key, as a revocation of the address is, so a certificate cannot revoke another, or itself, and in its one exact form, the tag, the address and a serial, each on a line ending in LF, and nothing else (PROTOCOL.md §10.2). The serial is from 1 to 2^53 - 1 with no leading zero, compared by bash, whose numbers are exact there where awk's are not
+  local L
+  dr_idcheck "$2" "$1" && tail -c +11 "$2" > "$DR/key.spki" && dr_verify "$DR/key.spki" "$3" "$4" || return 1
   mapfile -t L < "$3"
   [ "$(printf '%s\n' "${L[@]}" | sha256sum)" = "$(sha256sum < "$3")" ] || return 1      # the file against itself rebuilt from its lines: every line ends in LF, and nothing is in it that a shell variable drops (a NUL)
   [ ${#L[@]} -eq 3 ] && [ "${L[0]}" = dromas-revoke-certs-v1 ] && [ "${L[1]}" = "$1" ] && [[ ${L[2]} =~ ^[1-9][0-9]{0,15}$ ]] && [ "${L[2]}" -le 9007199254740991 ] || return 1
@@ -487,7 +417,7 @@ dr_isrecord(){ # <file> → 0 only for a record: an answer dr_shape takes as a r
 dr_ismailbox(){ # <file> → 0 only for a mailbox: an answer dr_shape takes as a mailbox, and each of its byte members base64, or left out. What it holds is checked by whoever uses it
   local m r=0
   dr_shape "$1" mailbox || return 1
-  for m in identity prekey prekey_signature revoked_certificates revoked_certificates_signature; do dr_bytes "$1" $m "$DR/mailbox.part" || { r=1; break; }; done
+  for m in identity prekey prekey_signature certificate certificate_signature revoked_certificates revoked_certificates_signature; do dr_bytes "$1" $m "$DR/mailbox.part" || { r=1; break; }; done
   rm -f "$DR/mailbox.part"; return $r
 }
 dr_take(){ # <address> → keeps what verifies of $DR/rev.json, a server's answer about the address: a revocation of its certificates, of the address, or both. 0: this mailbox now holds a revocation of the address. 1: it does not: what the answer showed of one does not verify, which counts as nothing shown. 3: a fault of this mailbox
@@ -569,14 +499,13 @@ dr_padding(){ # <message bytes: the envelope's line and its signature> <age reci
   local n=$1 s c; s=$(dr_blocks "$(dr_sealed "$n" "$2")"); c=$((s - $(dr_agehead "$2") - 16))      # what a file of that size has for its chunks, each with its tag
   echo "$((c - 16 * (c > 65552 ? (c + 65551) / 65552 : 1) - n)) $s"
 }
-dr_seal(){ # <address> <envelope stem> [the mailbox dr_lookup read] → what to post: $DR/seal.age, the envelope <stem>.P dated at this post ($DR/seal.P: its sent_at this clock, and nothing else changed, as a signed request's time is when it was signed, made anew for each attempt), signed for that recipient only, by this mailbox's identity, then the line, the signature and the padding encrypted to the recipient's VERIFIED prekey; and $DR/seal.query, the query that names that prekey statement. It is git's layout for a signed tag: the signed bytes as they are, then the signature block. The envelope is read as its recipient will read it first. A seal is made for one post and never kept: dr_post seals the envelope again for its one retry
+dr_seal(){ # <address> <envelope stem> [the mailbox dr_lookup read] → what to post: $DR/seal.age, the envelope <stem>.P dated at this post ($DR/seal.P: its sent_at this clock, and nothing else changed, as a signed request's time is when it was signed, made anew for each attempt), signed by this mailbox's identity, then the line, its raw 4,627-byte signature and the padding encrypted to the recipient's VERIFIED prekey (PROTOCOL.md §9.2); and $DR/seal.query, the query that names that prekey statement. The envelope names its recipient, so the signature holds for that recipient only. The envelope is read as its recipient will read it first. A seal is made for one post and never kept: dr_post seals the envelope again for its one retry
   local B=$1 o=$2 s="$DR/seal" A r k f t why ps pc ph d; rm -f "$s.P" "$s.sig" "$s.age" "$s.query"; A=$(cat "$DR/address") || return 1
   why=$(dr_envcheck "$o.P" "$A" "$B") && [ "$(wc -l < "$o.P")" -eq 1 ] && [ "$(jq -r .identity "$o.P")" = "$(dr_b64 "$DR/identity.doc")" ] || dr_refuse "the envelope is not one this mailbox made for that address${why:+: $why}" || return 1
   d=$(jq -nr --argjson t "$(dr_now)" '$t | todate') && jq -c --arg d "$d" '.sent_at = $d' "$o.P" > "$s.P" || return 1      # written again by jq, as dr_send wrote it: the script seals only an envelope it has just built
   r=$(dr_resolve "$B" "${3-}") && read -r ps k pc ph <<< "$r" && [ -n "$ph" ] || return 1
   dr_finished || { dr_done $?; return 1; }      # at every signature, as at every pass and statement
-  ssh-keygen -q -Y sign -n "dromas-msg-v1:$B" -f "$DR/identity" < "$s.P" > "$s.sig" && tail -n 1 "$s.sig" | cmp -s - <(printf -- '-----END SSH SIGNATURE-----\n') ||
-    dr_refuse "the identity did not sign the message whole: nothing is sent" || return 1      # ssh-keygen does not check its write to stdout: a full disk leaves the file short and exits 0
+  dr_sign "$s.P" "$s.sig" || dr_refuse "the identity did not sign the message whole: nothing is sent" || return 1
   read -r f t <<< "$(dr_padding $(($(wc -c < "$s.P") + $(wc -c < "$s.sig"))) "$k")" && [ -n "$t" ] || return 1
   { cat "$s.P" "$s.sig" && head -c "$f" /dev/zero | tr '\0' .; } | age -r "$k" > "$s.age" || return 1
   [ "$(wc -c < "$s.age")" -eq "$t" ] || { rm -f "$s.age"; dr_refuse "the encrypted message is not the $t bytes its padding was made for: it is not sent at a size that tells its length"; return 1; }
@@ -646,7 +575,7 @@ dr_drain(){ # lists the oldest page, fetches and acks it, and lists again while 
 }
 dr_one(){ # <me> <id> <its list entry> → 0 once the message is judged and its verdict is on disk; 1 on a transient error or a fault of this mailbox, so it is not acked. The fetch answers the ciphertext alone, of the size the list gives; when it came, on the server's word, is the list entry's, and who sent it is its signature's: a from the entry carries is never read
   local B=$1 id=$2 m="$DR/msg" A why rc h z
-  rm -f "$m.json" "$m.age" "$m.ins" "$m.sig" "$m.P" "$m.T" "$m.doc"
+  rm -f "$m.json" "$m.age" "$m.ins" "$m.sig" "$m.P" "$m.T" "$m.doc" "$m.cert" "$m.csig"
   cp "$3" "$m.json" && z=$(jq -r '.size // 0' "$m.json") || return 1      # an integer from 0 to 16 MiB, the protocol's largest ciphertext, or null, which is 0 (dr_shape's list; PROTOCOL.md §11.10)
   if dr_owner GET "/v1/$B/messages/$id" "" --max-filesize $((z > 0 ? z : 1)) > "$m.age"; then :      # no more than the list says it holds, and every size up to 16 MiB, the protocol's largest ciphertext, which every reader takes; the list's form holds the size to it (dr_shape; PROTOCOL.md §11.10, §12.3)
   elif [ "$(dr_code)" = message_not_found ]; then return 0      # already gone
@@ -682,7 +611,7 @@ dr_judge(){ # <me> <message stem> → 0 only if EVERY check passes, in this orde
     stanzas) echo "decrypt_error: it is not encrypted to exactly one recipient of a prekey's type, as every server takes a send: nothing was decrypted"; return 1 ;;
     *) echo "cannot read what age-inspect printed"; return 3 ;; esac
   age -d "${ids[@]}" < "$m.age" > "$m.T" 2> /dev/null || { echo "decrypt_error: it does not decrypt with this mailbox's prekeys"; return 1; }
-  A=$(dr_open "$B" "$m") || { echo "$A"; return 1; }      # the sender, proved by what was decrypted
+  A=$(dr_open "$B" "$m") || { echo "$A"; return 1; }; read -r A c <<< "$A"      # the sender, proved by what was decrypted, and its signer's rank
   t=$(dr_time "$(jq -r .sent_at "$m.P")") || { echo "cannot read the sent_at of what was decrypted"; return 3; }
   if ! grep -qxF -e "$A" "$DR/asked" 2> /dev/null; then      # the server is asked once for each sender in a drain, by a read of its revocations, which the server serves whether or not it holds the sender's mailbox. That it holds none is an answer; no answer is not, and the message then stays where it is
     dr_revocations "$A" >> "$DR/said"; case $? in 0) ;; 1) printf '%s\n' "$A" >> "$DR/asked" ;; 3) echo "what this mailbox keeps of its sender's revocations does not verify, or cannot be written"; return 3 ;; *) echo "whether its sender is revoked could not be asked"; return 4 ;; esac
@@ -691,7 +620,6 @@ dr_judge(){ # <me> <message stem> → 0 only if EVERY check passes, in this orde
     0) echo "sender_revoked: its sender's address is revoked, and the revocation verifies: nothing signed for that address is taken, whenever it was signed"; return 1 ;;
     3) echo "the revocation kept for $A does not verify"; return 3 ;;
   esac
-  c=$(dr_rank "$m.sig" "$m.doc" "$A") || { echo "cannot read the signer of a signature that verified"; return 3; }
   dr_certrevoked "$A" "$c"; case $? in      # the same answer carried the sender's revocation of its certificates, if it has one: the address goes on, its identity's signature with it, and what a revoked certificate signed is refused
     0) echo "certificate_revoked: it is signed under a certificate its sender's identity has revoked: nothing signed under it is taken, whenever it was signed"; return 1 ;;
     3) echo "the revocation of certificates kept for $A does not verify"; return 3 ;;
@@ -702,30 +630,36 @@ dr_judge(){ # <me> <message stem> → 0 only if EVERY check passes, in this orde
   dr_meet "$A" "$m.doc" || { echo "cannot write under $DR/peers"; return 3; }
   ! grep -q " $A $(jq -r .msg_id "$m.P")\$" "$DR/seen" 2> /dev/null || return 2
 }
-dr_open(){ # <me> <message stem> → the sender's address, only if what was decrypted, <stem>.T, is a message for this mailbox that its sender signed; otherwise "<code>: <words>", and 1. It leaves the envelope in <stem>.P, its signature in <stem>.sig and the sender's identity document in <stem>.doc
-  local B=$1 m=$2 A
-  # Line 1 is the envelope, line 2 begins the signature, the first END line ends it, and nothing after that is read. Each part has one place; nothing is searched for. The END line is the first line that begins so, and it must end there, in a line feed
-  head -n 1 "$m.T" > "$m.P"; sed -n '2,/^-----END SSH SIGNATURE-----/p' "$m.T" > "$m.sig"
-  [ "$(tail -c 1 "$m.P" | od -An -tx1 | tr -d ' \n')" = 0a ] && head -n 1 "$m.sig" | cmp -s - <(printf -- '-----BEGIN SSH SIGNATURE-----\n') && tail -n 1 "$m.sig" | cmp -s - <(printf -- '-----END SSH SIGNATURE-----\n') ||      # each compared as bytes: $(…) drops a NUL
-    { echo "malformed_message: what was decrypted is not an envelope line and then a signature block"; return 1; }
+dr_open(){ # <me> <message stem> → "<the sender's address> <its signer's rank>", only if what was decrypted, <stem>.T, is a message for this mailbox that its sender signed; otherwise "<code>: <words>", and 1. It leaves the envelope in <stem>.P, its signature in <stem>.sig, the sender's identity document in <stem>.doc, and the certificate the envelope carries, and the identity's signature over it, in <stem>.cert and <stem>.csig, each empty where it carries none
+  local B=$1 m=$2 A c
+  # Line 1 is the envelope, ending at the first LF; read from it, its signer's key type gives the signature's length, 4,627 bytes for ML-DSA-87, and those bytes after the LF are the signature. What follows is padding, never read. Each part has one place; nothing is searched for (PROTOCOL.md §9.2)
+  head -n 1 "$m.T" > "$m.P"
+  [ "$(tail -c 1 "$m.P" | od -An -tx1 | tr -d ' \n')" = 0a ] || { echo "malformed_message: what was decrypted has no line feed to end the envelope's line"; return 1; }      # compared as bytes: $(…) drops a NUL
   dr_envform "$m.P" || return 1
   jq -e '.from | . == null or type == "string"' "$m.P" > /dev/null 2>&1 || { echo "invalid_envelope: the envelope is malformed: its from is not what that field holds"; return 1; }
-  jq -e 'has("identity")' "$m.P" > /dev/null 2>&1 || { echo "invalid_identity: the envelope carries no identity document"; return 1; }
-  dr_bytes "$m.P" identity "$m.doc" && [ -s "$m.doc" ] || { echo "invalid_identity: the envelope's identity is not base64 of an identity document"; return 1; }      # its bytes, compared as bytes
+  dr_bytes "$m.P" identity "$m.doc" || { echo "invalid_identity: the envelope's identity is not base64 of an identity document"; return 1; }      # its bytes, compared as bytes
+  [ -s "$m.doc" ] || { echo "invalid_identity: the envelope carries no identity document"; return 1; }
   dr_idcheck "$m.doc"; case $? in 0) ;;      # a well-formed document of a key type this script does not verify has its own code, once it is known to be the sender's
     2) jq -e --arg a "$(dr_address "$m.doc")" '.from == $a' "$m.P" > /dev/null 2>&1 || { echo "sender_mismatch: the envelope's from is not the address of the identity it carries"; return 1; }
        echo "unsupported_key_type: the sender's identity is of a key type this client does not verify"; return 1 ;;
-    *) echo "invalid_identity: the envelope's identity document breaks its format or its key checks"; return 1 ;;
+    *) echo "invalid_identity: the envelope's identity document breaks its format"; return 1 ;;
   esac
   A=$(dr_address "$m.doc")      # the sender: the hash of the identity document the envelope carries. The document proves itself, and the signature must now verify under it
   jq -e --arg a "$A" '.from == $a' "$m.P" > /dev/null 2>&1 || { echo "sender_mismatch: the envelope's from is not the address of the identity it carries"; return 1; }
-  dr_signed "$A" "$m.doc" "dromas-msg-v1:$B" "$m.sig" "$m.P" > /dev/null; case $? in      # over line 1 exactly as decrypted, never over anything rebuilt: either form of signer, which check 7 holds to the revocation of its certificates (dr_judge)
+  dr_bytes "$m.P" certificate "$m.cert" && dr_bytes "$m.P" certificate_signature "$m.csig" || { echo "invalid_signature: the envelope's certificate or certificate_signature is not base64"; return 1; }      # the two come together, or neither does, which dr_signed holds
+  if [ -s "$m.cert" ]; then dr_certkey "$m.cert"; case $? in 0) ;;      # the working key's type, before the signature is taken
+    4) echo "unsupported_key_type: the sender's working key is of a key type this client does not verify"; return 1 ;;
+    *) echo "invalid_signature: the envelope's certificate does not name a working key on its line 6"; return 1 ;;
+  esac; fi
+  tail -c +$(($(wc -c < "$m.P") + 1)) "$m.T" | head -c 4627 > "$m.sig"
+  [ "$(wc -c < "$m.sig")" -eq 4627 ] || { echo "malformed_message: what was decrypted ends before the signature after the envelope's line does"; return 1; }
+  c=$(dr_signed "$A" "$m.doc" "$m.sig" "$m.P" "$m.cert" "$m.csig"); case $? in      # over line 1 exactly as decrypted, never over anything rebuilt: by the identity, or under the certificate the envelope carries, which check 7 holds to the revocation of its certificates (dr_judge)
     0) ;; 2) echo "invalid_signature: the certificate of the key that signed it has ended"; return 1 ;;
     3) echo "invalid_signature: the certificate of the key that signed it has not begun, by this machine's clock"; return 1 ;;
     *) echo "invalid_signature: it is not signed for this mailbox by the sender's identity, or by a working key the sender's identity certified"; return 1 ;;
   esac
   dr_envcheck "$m.P" "$A" "$B" || return 1
-  printf '%s\n' "$A"
+  printf '%s %s\n' "$A" "$c"
 }
 dr_envform(){ # <envelope> → 0 only for one JSON object with no member named twice in any object in it: a name given twice could be read as two values of one signed text. Otherwise the reason, and 1
   local n; n=$(jq -n --stream '[inputs | if length == 2 then .[0] else .[0][:-1] end | select(length > 0 and (.[-1] | type) == "string")] | length' "$1" 2> /dev/null) &&      # every member of every object, as written: one named twice is counted twice here, and once below
@@ -735,7 +669,7 @@ dr_envform(){ # <envelope> → 0 only for one JSON object with no member named t
 dr_envcheck(){ # <envelope> <signer> <this mailbox> → 0 only for one JSON object, keys exact and none twice, checked in PROTOCOL.md §12.3 check 6's order: a body and fields that are strings, v the number 1, from the signer and to this mailbox, a msg_id, and sent_at no older than 7 days and no more than an hour ahead; otherwise the reason, and 1
   local e=$1 sa
   dr_envform "$e" || return 1
-  jq -e 'has("body") and all(.from, .to, .msg_id, .sent_at, .subject, .in_reply_to, .supersedes, .identity; . == null or type == "string") and .v == 1' "$e" > /dev/null 2>&1 ||
+  jq -e 'has("body") and all(.from, .to, .msg_id, .sent_at, .subject, .in_reply_to, .supersedes, .identity, .certificate, .certificate_signature; . == null or type == "string") and .v == 1' "$e" > /dev/null 2>&1 ||
     { echo "invalid_envelope: the envelope is malformed: a body, fields that are strings, and v the number 1"; return 1; }      # in PROTOCOL.md §12.3 check 6's order: a body and every member of its type, v, to, msg_id, then the time
   jq -e --arg a "$2" '.from == $a' "$e" > /dev/null 2>&1 || { echo "sender_mismatch: the envelope's from is not the address of the identity that signed it"; return 1; }
   jq -e --arg b "$3" '.to == $b' "$e" > /dev/null 2>&1 || { echo "recipient_mismatch: the envelope's to is not this mailbox"; return 1; }
@@ -744,10 +678,10 @@ dr_envcheck(){ # <envelope> <signer> <this mailbox> → 0 only for one JSON obje
   [ "$sa" -ge $(($(dr_now) - 7*86400)) ] || { echo "message_expired: sent_at is older than 7 days"; return 1; }
   [ "$sa" -le $(($(dr_now) + 3600)) ] || { echo "message_not_yet_valid: sent_at is more than 60 minutes ahead of this machine's clock"; return 1; }
 }
-dr_line(){ # <checked envelope> [receipt] → the one line delivered: built from the checked fields, never the sender's bytes, its group as the Go client reads one (PROTOCOL.md §9.1: sorted, each once, none where it lacks from or to), with U+0085, U+2028 and U+2029 escaped (Python's splitlines and Node's readline end lines there), every character of Unicode 18.0's Default_Ignorable_Code_Point, which nobody sees and a model reads (tag characters, BiDi controls, zero-width characters, variation selectors), the controls JSON leaves raw (U+007F and the C1 block, which a terminal can act on), and U+FFF9 to U+FFFB, which some renderers hide text between: the Go client's escapeUnseen, in its set and its form. With a receipt it is dr_sent's record, the envelope inside "envelope" and the receipt beside it
+dr_line(){ # <checked envelope> [receipt] → the one line delivered: built from the checked fields, never the sender's bytes, without the identity document and with the certificate it was signed under, as the Go client keeps one, its group as the Go client reads one (PROTOCOL.md §9.1: sorted, each once, none where it lacks from or to), with U+0085, U+2028 and U+2029 escaped (Python's splitlines and Node's readline end lines there), every character of Unicode 18.0's Default_Ignorable_Code_Point, which nobody sees and a model reads (tag characters, BiDi controls, zero-width characters, variation selectors), the controls JSON leaves raw (U+007F and the C1 block, which a terminal can act on), and U+FFF9 to U+FFFB, which some renderers hide text between: the Go client's escapeUnseen, in its set and its form. With a receipt it is dr_sent's record, the envelope inside "envelope" and the receipt beside it
   jq -j --slurpfile r "${2:-/dev/null}" 'def h4: . as $n | [range(3; -1; -1) | ($n / pow(16; .) | floor) % 16] | map("0123456789abcdef"[.:. + 1]) | add;
     def dr_esc: if . > 65535 then (. - 65536) as $v | "\\u" + ((55296 + ($v / 1024 | floor)) | h4) + "\\u" + ((56320 + $v % 1024) | h4) else "\\u" + h4 end;      # a code point as JSON escapes it, lowercase, as Go writes it: a surrogate pair above U+FFFF
-    ({v: 1, from, to, sent_at, msg_id, body} + ([{subject}, {in_reply_to}, {supersedes}] | map(select(.[] | . != null and . != "")) | add // {}) + (. as $x | .group | if type == "array" and all(.[]; type == "string") and any(.[]; . == $x.from) and any(.[]; . == $x.to) then {group: unique} else {} end)) as $e | ($r[0] | if . then {envelope: $e, receipt: {id, received_at, expires_at}} else $e end) | tojson | gsub("(?<c>[\\x{7F}-\\x{9F}\\x{2028}\\x{2029}\\x{AD}\\x{34F}\\x{61C}\\x{115F}-\\x{1160}\\x{17B4}-\\x{17B5}\\x{180B}-\\x{180F}\\x{200B}-\\x{200F}\\x{202A}-\\x{202E}\\x{2060}-\\x{206F}\\x{3164}\\x{FE00}-\\x{FE0F}\\x{FEFF}\\x{FFA0}\\x{FFF0}-\\x{FFF8}\\x{FFF9}-\\x{FFFB}\\x{1BCA0}-\\x{1BCA3}\\x{1D173}-\\x{1D17A}\\x{E0000}-\\x{E0FFF}])"; .c | explode[0] | dr_esc)' "$1"
+    ({v: 1, from, to, sent_at, msg_id} + ([{certificate}, {certificate_signature}] | map(select(.[] | . != null and . != "")) | add // {}) + {body} + ([{subject}, {in_reply_to}, {supersedes}] | map(select(.[] | . != null and . != "")) | add // {}) + (. as $x | .group | if type == "array" and all(.[]; type == "string") and any(.[]; . == $x.from) and any(.[]; . == $x.to) then {group: unique} else {} end)) as $e | ($r[0] | if . then {envelope: $e, receipt: {id, received_at, expires_at}} else $e end) | tojson | gsub("(?<c>[\\x{7F}-\\x{9F}\\x{2028}\\x{2029}\\x{AD}\\x{34F}\\x{61C}\\x{115F}-\\x{1160}\\x{17B4}-\\x{17B5}\\x{180B}-\\x{180F}\\x{200B}-\\x{200F}\\x{202A}-\\x{202E}\\x{2060}-\\x{206F}\\x{3164}\\x{FE00}-\\x{FE0F}\\x{FEFF}\\x{FFA0}\\x{FFF0}-\\x{FFF8}\\x{FFF9}-\\x{FFFB}\\x{1BCA0}-\\x{1BCA3}\\x{1D173}-\\x{1D17A}\\x{E0000}-\\x{E0FFF}])"; .c | explode[0] | dr_esc)' "$1"
 }
 dr_forget(){ # <Unix time, read once a server answered the list> → the replay set without the lines past 14 days and an hour from their sent_at by that reading: a retry, dated afresh, may be posted up to 7 days after a first copy that was delivered, and read up to 7 days after that, and an hour covers a clock that steps back by up to an hour. A clock stepped back further after a prune takes a pruned message again: a cost of a clock already wrong (PROTOCOL.md §15.7)
   local c=$(($1 - 14*86400 - 3600)); [ -e "$DR/seen" ] || return 0
@@ -811,10 +745,11 @@ dr_renew(){ # → what dr_rekey does, the lock held. A serial is signed ONCE
   dr_finished || { dr_done $?; return 1; }      # a revocation of its own address, kept from the answer, stops it here (PROTOCOL.md §12.5)
   p=$(cat "$DR/serial" 2> /dev/null || echo 0); s=$p
   if [ -z "$gone" ]; then
-    dr_bytes "$DR/self.json" identity "$DR/self.doc" && dr_bytes "$DR/self.json" prekey "$DR/self.txt" && dr_bytes "$DR/self.json" prekey_signature "$DR/self.sig" ||
+    dr_bytes "$DR/self.json" identity "$DR/self.doc" && dr_bytes "$DR/self.json" prekey "$DR/self.txt" && dr_bytes "$DR/self.json" prekey_signature "$DR/self.sig" &&
+      dr_bytes "$DR/self.json" certificate "$DR/self.cert" && dr_bytes "$DR/self.json" certificate_signature "$DR/self.csig" ||
       dr_refuse "the server's answer for this mailbox is not one this client reads: one JSON object, each byte field base64" || return 1
     [ -s "$DR/self.txt" ] && [ -s "$DR/self.sig" ] || dr_refuse "the server sent no prekey for this mailbox" || return 1
-    r=$(dr_prekeycheck "$DR/self.txt" "$DR/self.sig" "$A" "$DR/identity.doc") || dr_refuse "this mailbox's current prekey, as served: $r" || return 1      # its own record, by every rule, its dates too, where PROTOCOL.md §12.4 asks for all but those: this script makes no certificate, so it stops at one it did not make either way: whether its identity signed it, and where it stands in the mailbox's order
+    r=$(dr_prekeycheck "$DR/self.txt" "$DR/self.sig" "$A" "$DR/identity.doc" "$DR/self.cert" "$DR/self.csig") || dr_refuse "this mailbox's current prekey, as served: $r" || return 1      # its own record, by every rule, its dates too, where PROTOCOL.md §12.4 asks for all but those: this script makes no certificate, so it stops at one it did not make either way: whether its identity signed it, and where it stands in the mailbox's order
     s=${r%% *}
     if [ "${r##* }" != 0 ]; then      # this mailbox makes no certificate, so a statement under one is not its own: its identity certified someone else's working key, and is in other hands, unless it is the owner's own, from a machine this mailbox was restored from. Said, and nothing renewed: a statement under a certificate stands above every one an identity signs (PROTOCOL.md §5.3), so none this mailbox can sign is later
       dr_out prekey_not_made --argjson serial "$s" --argjson certificate_serial "${r##* }" --arg at "$(jq -nr --argjson t "$(dr_now)" '$t | todate')" --arg detail "this mailbox's server served a prekey statement in its name, serial $s under certificate ${r##* }, that this mailbox did not make, under a certificate this mailbox did not make either: this mailbox's identity certified someone else's working key. Unless it is the owner's own, from the machine this mailbox was restored from, the identity is in other hands, and only revoking the address ends that (the Go client's dromas revocation publish, with the address in full)"
@@ -881,6 +816,6 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   esac
   dr_tls "$DR_SERVER_URL" || exit 1      # refused before anything, as the Go client refuses to open a mailbox whose server it would not call
   DR_SERVER_URL=${DR_SERVER_URL%/}      # a path of / is taken and dropped, as the Go client drops it, so every call and link is $DR_SERVER_URL/v1/… and $DR_SERVER_URL/to/…
-  dr_p256 && dr_sk || exit 1      # refused before anything: a build that cannot verify every type the protocol defines takes part in no exchange
+  dr_openssl || exit 1      # refused before anything: an openssl that cannot sign or verify ML-DSA-87 takes part in no exchange
   "$dr_cmd" "$@"
 fi

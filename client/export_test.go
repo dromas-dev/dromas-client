@@ -112,14 +112,6 @@ func (b *Mailbox) RemovePrekey(ctx context.Context, n uint64) error {
 	return err
 }
 
-// SetAgentPatience shortens how long each request to the agent may take, for
-// one test.
-func SetAgentPatience(t *testing.T, d time.Duration) {
-	old := agentPatience
-	agentPatience = d
-	t.Cleanup(func() { agentPatience = old })
-}
-
 // PruneByNoReading runs prune under the mailbox's lock with no reading, taken's
 // zero value, for a test.
 func (b *Mailbox) PruneByNoReading(ctx context.Context) error {
@@ -343,6 +335,9 @@ func (b *Mailbox) Records() (map[string][]byte, error) {
 			if p.Taken != "" {
 				out[stem+".taken"] = []byte(p.Taken)
 			}
+			if p.Certificate != nil {
+				out[stem+".cert"], out[stem+".cert.sig"] = p.Certificate, p.CertificateSignature
+			}
 			return nil
 		}); err != nil {
 			return err
@@ -474,6 +469,10 @@ func (b *Mailbox) SetRecord(t *testing.T, name string, v []byte) {
 					p.Made = string(v)
 				case "taken":
 					p.Taken = string(v)
+				case "cert":
+					p.Certificate = v
+				case "cert.sig":
+					p.CertificateSignature = v
 				default:
 					return fmt.Errorf("no record %s", name)
 				}

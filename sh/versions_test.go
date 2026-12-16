@@ -15,7 +15,6 @@ const scriptVersion = "0.6"
 // 410 client_version_unsupported is said in the script's words, with
 // min_version once it has its form.
 func TestTheScriptNamesItsVersion(t *testing.T) {
-	needEveryType(t)
 	w := newWorld(t)
 	b := w.mailbox()
 	script := abs(t, "dromas.sh")

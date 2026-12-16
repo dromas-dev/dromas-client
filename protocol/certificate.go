@@ -2,48 +2,43 @@ package protocol
 
 import (
 	"bytes"
-	"crypto/rand"
-	"encoding/binary"
+	"crypto/mldsa"
+	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"fmt"
-	"slices"
+	"strconv"
 	"strings"
 	"time"
-
-	"golang.org/x/crypto/ssh"
 )
 
 // A mailbox's identity may certify a working key, and the working key then
-// signs what the mailbox says (PROTOCOL.md §5). A certificate's
-// lifetime is its maker's, up to the maximum its server takes; a verifier holds
-// it to its window alone.
+// signs what the mailbox says (PROTOCOL.md §5, §7). A certificate is a
+// statement, certificate-statement, and the identity's signature over it. A
+// certificate's lifetime is its maker's, up to the maximum its server takes;
+// a verifier holds it to its window alone.
 
-const (
-	// CertificateKeyID is the key id of every v1 certificate.
-	CertificateKeyID = "dromas-cert-v1"
-)
+// CertificateTag is line 1 of every v1 certificate statement.
+const CertificateTag = "dromas-cert-v1"
 
-// LastDate is the latest moment a certificate may name, at either end:
-// 9999-12-31T23:59:59Z (PROTOCOL.md §5). One that names a later one, OpenSSH's
-// "forever" among them, is no certificate of this protocol.
+// LastDate is the latest moment a time can name: 9999-12-31T23:59:59Z, the
+// last second of a four-digit year (PROTOCOL.md §2.2).
 var LastDate = time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
-
-// lastUnix is LastDate in seconds since 1970, as a certificate names a date.
-const lastUnix uint64 = 253402300799
 
 // MaxCertificateLifetime is the longest a certificate may run, valid before
 // less valid after: 45 days and MaxSkew, the hour a maker dates one back
-// (PROTOCOL.md §5.2). Every verifier refuses a longer one, so a stolen working
+// (PROTOCOL.md §7). Every verifier refuses a longer one, so a stolen working
 // key signs for at most this long after its certificate began, whatever a
 // server serves as its maximum (§15.5). A server's maximum is at most this.
 const MaxCertificateLifetime = 45*24*time.Hour + MaxSkew
 
 // Every certificate error wraps one of these. ErrCertificate: it is not a
 // certificate of this identity, or it breaks a rule of the format, the limit
-// on how far ahead it may end among them. ErrCertificateTime: it has not begun
-// or it has ended, by the verifier's own clock. Which of the two it is,
+// on how long it may run among them. ErrCertificateTime: it has not begun or
+// it has ended, by the verifier's own clock. Which of the two it is,
 // ErrCertificateNotBegun or ErrCertificateEnded, and each is an
-// ErrCertificateTime.
+// ErrCertificateTime. A working key of a type this package does not verify
+// is ErrIdentityType, as an identity of one is.
 var (
 	ErrCertificate         = errors.New("bad certificate")
 	ErrCertificateTime     = errors.New("the certificate is not valid now")
@@ -51,212 +46,227 @@ var (
 	ErrCertificateEnded    = fmt.Errorf("%w: it has ended", ErrCertificateTime)
 )
 
-// Certificate is a working key's certificate that has passed CheckCertificate.
+// Certificate is a working key's certificate that has passed CheckCertificate
+// or CheckCertificateRecord: its statement and the identity's signature over
+// it, as they were given, and the fields of the statement.
 type Certificate struct {
-	cert *ssh.Certificate
+	statement, signature []byte
+	serial               uint64
+	after, before        time.Time
+	work                 *mldsa.PublicKey
 }
 
-// CheckCertificate checks that key is a certificate the identity id signed
-// for a working key, and that it is valid at now. A certificate is checked
-// against the verifier's own clock, never a time someone else states.
-//
-// The rules: a user certificate with the key id CertificateKeyID, a serial of
-// at least 1, exactly one principal, the mailbox's address, and no critical
-// option; for a working key of a type its identity's type gives, that passes
-// its type's key checks and is not the identity key; signed by the identity
-// key, byte for byte; both dates at or before LastDate; running no longer than
-// MaxCertificateLifetime; begun, and not ended. It is in the one form its makers
-// write, NewCertificate and "ssh-keygen -s … -O clear": a nonce of 32 bytes,
-// no critical option, no extension and an empty reserved field, and the
-// identity's signature on it in its one form, a security key's claiming a
-// user was present.
-func CheckCertificate(id *Identity, key ssh.PublicKey, now time.Time) (*Certificate, error) {
-	cert, err := certificateForm(id, key)
+// CertificateStatement is the text an identity signs to certify the working
+// key work for the mailbox a, at serial, valid from after until before
+// (PROTOCOL.md §7): six lines, each ending in LF, the last the working key's
+// SubjectPublicKeyInfo in base64.
+func CertificateStatement(a Address, serial uint64, after, before time.Time, work *mldsa.PublicKey) ([]byte, error) {
+	der, err := x509.MarshalPKIXPublicKey(work)
 	if err != nil {
 		return nil, err
 	}
-	if cert.ValidBefore > cert.ValidAfter && cert.ValidBefore-cert.ValidAfter > uint64(MaxCertificateLifetime/time.Second) {
-		return nil, fmt.Errorf("%w: it runs longer than 45 days and an hour", ErrCertificate)
-	}
-	// ssh.CertTimeInfinity, the largest value, is past every bound here.
-	unix := uint64(max(now.Unix(), 0))
-	if unix < cert.ValidAfter {
-		return nil, ErrCertificateNotBegun
-	}
-	if unix >= cert.ValidBefore {
-		return nil, ErrCertificateEnded
-	}
-	return &Certificate{cert: cert}, nil
+	return []byte(CertificateTag + "\n" + a.String() + "\n" + strconv.FormatUint(serial, 10) + "\n" +
+		after.UTC().Format(TimeLayout) + "\n" + before.UTC().Format(TimeLayout) + "\n" +
+		base64.StdEncoding.EncodeToString(der) + "\n"), nil
 }
 
-// CheckCertificateRecord checks key as CheckCertificate does, by every rule
-// but its dates: that the identity id certified the working key, with every
-// field in its form. It is what a mailbox asks of its own record at its server
-// (PROTOCOL.md §12.4): which serial it stands at, and whether its identity
-// signed it. A certificate's dates bind what is signed under it, never a
-// renewal past it, so a record its server took is never one its mailbox cannot
-// renew past for a date: one made for longer than the rule now allows
-// (MaxCertificateLifetime among them), or begun earlier than a client dates
-// one, or ended.
-func CheckCertificateRecord(id *Identity, key ssh.PublicKey) (*Certificate, error) {
-	cert, err := certificateForm(id, key)
-	if err != nil {
-		return nil, err
+// certificateLines splits a certificate statement into its six lines, each
+// ending in LF and holding no CR, with nothing after the last, or reports
+// false.
+func certificateLines(statement []byte) ([]string, bool) {
+	if !bytes.HasSuffix(statement, []byte("\n")) || bytes.IndexByte(statement, '\r') >= 0 {
+		return nil, false
 	}
-	return &Certificate{cert: cert}, nil
+	lines := strings.Split(string(statement[:len(statement)-1]), "\n")
+	return lines, len(lines) == 6 && lines[0] == CertificateTag
 }
 
-// certificateForm checks every rule of a certificate that is not a date
-// (CheckCertificate), the identity's signature on it among them.
-func certificateForm(id *Identity, key ssh.PublicKey) (*ssh.Certificate, error) {
-	cert, ok := key.(*ssh.Certificate)
+// CertificateKey reads the working key on line 6 of a certificate statement,
+// checking nothing else of it: an ML-DSA-87 key, ErrIdentityType for the
+// base64 of a well-formed SubjectPublicKeyInfo of another algorithm, and
+// ErrCertificate for anything else. It is how a reader learns the type of the
+// key that signed a message before it takes the signature (PROTOCOL.md §9.2,
+// §12.3 check 4).
+func CertificateKey(statement []byte) (*mldsa.PublicKey, error) {
+	lines, ok := certificateLines(statement)
 	if !ok {
-		return nil, fmt.Errorf("%w: the signing key is not a certificate", ErrCertificate)
+		return nil, fmt.Errorf("%w: it is not six lines that begin %q", ErrCertificate, CertificateTag)
 	}
-	if cert.CertType != ssh.UserCert {
-		return nil, fmt.Errorf("%w: it is not a user certificate", ErrCertificate)
+	der, err := base64.StdEncoding.Strict().DecodeString(lines[5])
+	if err != nil || base64.StdEncoding.EncodeToString(der) != lines[5] {
+		return nil, fmt.Errorf("%w: line 6 is not base64 in its one encoding", ErrCertificate)
 	}
-	if cert.KeyId != CertificateKeyID {
-		return nil, fmt.Errorf("%w: its key id is not %s", ErrCertificate, CertificateKeyID)
+	key, err := parsePublicKey(der)
+	switch {
+	case errors.Is(err, ErrIdentityType):
+		return nil, err
+	case err != nil:
+		return nil, fmt.Errorf("%w: line 6 is not a working key's SubjectPublicKeyInfo: %v", ErrCertificate, err)
 	}
-	if cert.Serial == 0 || cert.Serial > MaxSerial {
-		return nil, fmt.Errorf("%w: its serial is not from 1 to 2^53 − 1", ErrCertificate)
-	}
-	if len(cert.ValidPrincipals) != 1 || cert.ValidPrincipals[0] != id.Address().String() {
-		return nil, fmt.Errorf("%w: its one principal must be the mailbox's address", ErrCertificate)
-	}
-	if len(cert.CriticalOptions) != 0 {
-		return nil, fmt.Errorf("%w: it carries a critical option", ErrCertificate)
-	}
-	if len(cert.Extensions) != 0 {
-		return nil, fmt.Errorf("%w: it carries an extension", ErrCertificate)
-	}
-	if len(cert.Nonce) != 32 || len(cert.Reserved) != 0 {
-		return nil, fmt.Errorf("%w: its nonce is not 32 bytes, or its reserved field is not empty", ErrCertificate)
-	}
-	if cert.SignatureKey == nil || !bytes.Equal(cert.SignatureKey.Marshal(), id.PublicKey().Marshal()) {
-		return nil, fmt.Errorf("%w: it is not signed by the mailbox's identity", ErrCertificate)
-	}
-	if err := checkWorkingKey(id, cert.Key); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrCertificate, err)
-	}
-	// Dearmor has held the identity's signature on it to its one form
-	// already; a certificate that reached here another way is held to it too.
-	if cert.Signature == nil {
-		return nil, fmt.Errorf("%w: the identity's signature on it is not in its one form", ErrCertificate)
-	}
-	if one, ok := oneSignature(cert.Signature); !ok || !bytes.Equal(ssh.Marshal(one), ssh.Marshal(cert.Signature)) {
-		return nil, fmt.Errorf("%w: the identity's signature on it is not in its one form", ErrCertificate)
-	}
-	// A security key's signature claims a user was present, as on every
-	// signature (PROTOCOL.md §3.2): the library's CertChecker, as OpenSSH's,
-	// reads no flags on a certificate's own signature, so it is checked here.
-	if !UserPresent(cert.Signature) {
-		return nil, fmt.Errorf("%w: the identity's signature on it claims no user was present", ErrCertificate)
-	}
+	return key, nil
+}
 
-	// The identity's signature, before any verdict on the dates: "it has not
-	// begun" is said only of a certificate the identity signed, never of
-	// bytes anyone could write. The library checks the dates with the
-	// signature, so it is asked at the moment the certificate begins.
-	if cert.ValidAfter > lastUnix || cert.ValidBefore > lastUnix {
-		return nil, fmt.Errorf("%w: it names a date after 9999-12-31", ErrCertificate)
+// parseCertificate reads a certificate statement's fields by its form alone:
+// the tag, the address, a serial, two times and the working key (PROTOCOL.md
+// §7). It checks no signature, no date against a clock, and nothing against
+// an identity.
+func parseCertificate(statement []byte) (*Certificate, Address, error) {
+	work, err := CertificateKey(statement)
+	if err != nil {
+		return nil, Address{}, err
 	}
-	checker := ssh.CertChecker{Clock: func() time.Time { return time.Unix(int64(cert.ValidAfter), 0) }} //nolint:gosec // bounded above
-	if err := checker.CheckCert(id.Address().String(), cert); err != nil {
+	lines, _ := certificateLines(statement)
+	a, err := ParseAddress(lines[1])
+	if err != nil {
+		return nil, Address{}, fmt.Errorf("%w: line 2 is not an address", ErrCertificate)
+	}
+	serial, ok := parseSerial([]byte(lines[2]))
+	if !ok {
+		return nil, Address{}, fmt.Errorf("%w: its serial is not from 1 to 2^53 − 1", ErrCertificate)
+	}
+	after, err := ParseTime(lines[3])
+	if err != nil {
+		return nil, Address{}, fmt.Errorf("%w: valid after is not a time", ErrCertificate)
+	}
+	before, err := ParseTime(lines[4])
+	if err != nil {
+		return nil, Address{}, fmt.Errorf("%w: valid before is not a time", ErrCertificate)
+	}
+	return &Certificate{statement: bytes.Clone(statement), serial: serial, after: after, before: before, work: work}, a, nil
+}
+
+// CheckCertificate checks a certificate, statement and the identity's
+// signature over it, by every rule of PROTOCOL.md §7 at now, its dates last
+// (§5.4 step 3): the statement in its form, line 2 the identity's address, a
+// working key of ML-DSA-87 that is not the identity key, a lifetime of at most
+// MaxCertificateLifetime, the identity's signature, then valid after ≤ now <
+// valid before. A certificate is checked against the verifier's own clock,
+// never a time someone else states.
+func CheckCertificate(id *Identity, statement, signature []byte, now time.Time) (*Certificate, error) {
+	c, err := CheckCertificateRecord(id, statement, signature)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.checkAt(now); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// checkAt checks the rules of a certificate that are its dates: it runs no
+// longer than MaxCertificateLifetime, and is valid at now (ValidAt), checked
+// last (PROTOCOL.md §5.4 step 3).
+func (c *Certificate) checkAt(now time.Time) error {
+	if c.Lifetime() > MaxCertificateLifetime {
+		return fmt.Errorf("%w: it runs longer than 45 days and an hour", ErrCertificate)
+	}
+	return c.ValidAt(now)
+}
+
+// CheckCertificateRecord checks a certificate as CheckCertificate does, by
+// every rule but its dates: its window at a clock, and how long it runs. It is
+// what a mailbox asks of its own record at its server (PROTOCOL.md §12.4):
+// which serial it stands at, and whether its identity signed it. A
+// certificate's dates bind what is signed under it, never a renewal past it,
+// so a record its server took is never one its mailbox cannot renew past for
+// a date: one made for longer than the rule allows among them.
+func CheckCertificateRecord(id *Identity, statement, signature []byte) (*Certificate, error) {
+	c, a, err := parseCertificate(statement)
+	if err != nil {
+		return nil, err
+	}
+	if a != id.Address() {
+		return nil, fmt.Errorf("%w: its principal is not the mailbox's address", ErrCertificate)
+	}
+	if c.work.Equal(id.PublicKey()) {
+		return nil, fmt.Errorf("%w: the working key is the identity key", ErrCertificate)
+	}
+	if err := Verify(id.PublicKey(), statement, signature); err != nil {
 		return nil, fmt.Errorf("%w: the identity's signature on it does not verify", ErrCertificate)
 	}
-	return cert, nil
+	c.signature = bytes.Clone(signature)
+	return c, nil
 }
 
-// checkWorkingKey holds a certified key to the types the identity's type
-// gives its working keys (WorkingKeyTypes) and to its type's key checks, and
-// refuses the identity key itself: SSHSIG does not sign its signing-key field,
-// so the identity's own signature, rank 0, could otherwise be wrapped in a
-// certificate of the identity's key at a rank above a revocation (PROTOCOL.md
-// §5).
-func checkWorkingKey(id *Identity, key ssh.PublicKey) error {
-	types := WorkingKeyTypes(id.Type())
-	if key == nil || !slices.Contains(types, key.Type()) {
-		return fmt.Errorf("the working key is not of a type its identity certifies: %s", strings.Join(types, ", "))
-	}
-	if _, ok := key.(ssh.CryptoPublicKey); !ok {
-		return fmt.Errorf("the working key is not of a type its identity certifies: %s", strings.Join(types, ", "))
-	}
-	if err := identityTypes[key.Type()].check(key); err != nil {
-		return fmt.Errorf("the working key fails the %s key checks: %v", key.Type(), err)
-	}
-	if bytes.Equal(key.Marshal(), id.PublicKey().Marshal()) {
-		return errors.New("the working key is the identity key")
+// ValidAt checks the certificate's dates at now: ErrCertificateNotBegun
+// before valid after, ErrCertificateEnded at valid before or later.
+func (c *Certificate) ValidAt(now time.Time) error {
+	switch unix := now.Unix(); {
+	case unix < c.after.Unix():
+		return ErrCertificateNotBegun
+	case unix >= c.before.Unix():
+		return ErrCertificateEnded
 	}
 	return nil
 }
 
 // Serial returns the certificate's serial. The identity gives each a higher
 // one than the last; holding a certificate to that order is the caller's.
-func (c *Certificate) Serial() uint64 { return c.cert.Serial }
+func (c *Certificate) Serial() uint64 { return c.serial }
 
-// NotAfter returns the first moment the certificate is no longer valid.
-func (c *Certificate) NotAfter() time.Time {
-	return time.Unix(int64(c.cert.ValidBefore), 0).UTC() //nolint:gosec // certificateForm bounded it to LastDate
-}
+// NotAfter returns valid before: the first moment the certificate is no
+// longer valid.
+func (c *Certificate) NotAfter() time.Time { return c.before }
 
-// NotBefore returns the moment the certificate begins.
-func (c *Certificate) NotBefore() time.Time {
-	return time.Unix(int64(c.cert.ValidAfter), 0).UTC() //nolint:gosec // certificateForm bounded it to LastDate
-}
+// NotBefore returns valid after: the moment the certificate begins.
+func (c *Certificate) NotBefore() time.Time { return c.after }
 
 // Lifetime is how long the certificate runs: its valid-before less its
 // valid-after, which a server holds to its maximum (PROTOCOL.md §11.7).
-func (c *Certificate) Lifetime() time.Duration { return c.NotAfter().Sub(c.NotBefore()) }
+func (c *Certificate) Lifetime() time.Duration { return c.before.Sub(c.after) }
 
-// SignsMessages reports whether a message may still be signed under the certificate at
-// now: it has more than TTL left, so it outlasts the message, which may wait
-// that long to be read.
-func (c *Certificate) SignsMessages(now time.Time) bool { return c.NotAfter().Sub(now) > TTL }
-
-// PublicKey returns the certificate as the key its signatures verify under.
-func (c *Certificate) PublicKey() ssh.PublicKey { return c.cert }
+// SignsMessages reports whether a message may still be signed under the
+// certificate at now: it has more than TTL left, so it outlasts the message,
+// which may wait that long to be read.
+func (c *Certificate) SignsMessages(now time.Time) bool { return c.before.Sub(now) > TTL }
 
 // WorkingKey returns the key the certificate is for.
-func (c *Certificate) WorkingKey() ssh.PublicKey { return c.cert.Key }
+func (c *Certificate) WorkingKey() *mldsa.PublicKey { return c.work }
 
-// Marshal returns the certificate's wire bytes. Two certificates with one
-// serial are the same certificate only if these are equal.
-func (c *Certificate) Marshal() []byte { return c.cert.Marshal() }
+// Statement returns the certificate's statement, exactly as signed. Two
+// certificates are the same certificate when their statements are the same
+// bytes, whatever their signatures (PROTOCOL.md §7).
+func (c *Certificate) Statement() []byte { return bytes.Clone(c.statement) }
+
+// Signature returns the identity's signature over the statement, as it was
+// given.
+func (c *Certificate) Signature() []byte { return bytes.Clone(c.signature) }
+
+// Same reports whether c and d are the same certificate: their statements are
+// the same bytes.
+func (c *Certificate) Same(d *Certificate) bool { return bytes.Equal(c.statement, d.statement) }
 
 // NewCertificate makes the certificate of serial for the working key work,
-// signed by identity, the signer for id's key, running for lifetime from
-// MaxSkew before now: what
-// "ssh-keygen -s identity -I dromas-cert-v1 -n <address> -z <serial> -V -1h:+<lifetime less the hour> -O clear work.pub"
-// writes. It starts in the past so that a verifier whose clock is behind this
-// one takes it at once; ssh-keygen's own default, a minute or two back, is not
-// enough between machines that do not share a clock.
-func NewCertificate(id *Identity, identity ssh.Signer, work ssh.PublicKey, serial uint64, now time.Time, lifetime time.Duration) (*Certificate, error) {
-	if !bytes.Equal(identity.PublicKey().Marshal(), id.PublicKey().Marshal()) {
-		return nil, errors.New("the signer is not the mailbox's identity key")
-	}
-	unix := uint64(max(now.Unix(), 0))
-	after := unix - min(unix, uint64(MaxSkew/time.Second))
-	cert := &ssh.Certificate{
-		Key:             work,
-		Serial:          serial,
-		CertType:        ssh.UserCert,
-		KeyId:           CertificateKeyID,
-		ValidPrincipals: []string{id.Address().String()},
-		ValidAfter:      after,
-		ValidBefore:     after + uint64(max(lifetime, 0)/time.Second),
-	}
-	if err := cert.SignCert(rand.Reader, identity); err != nil {
+// signed by identity, the private key of id, running for lifetime from MaxSkew
+// before now (PROTOCOL.md §7): so a verifier whose clock is behind this one
+// takes it at once.
+func NewCertificate(id *Identity, identity *mldsa.PrivateKey, work *mldsa.PublicKey, serial uint64, now time.Time, lifetime time.Duration) (*Certificate, error) {
+	if err := id.CheckKey(identity); err != nil {
 		return nil, err
 	}
-	return CheckCertificate(id, cert, now)
+	statement, err := NewCertificateStatement(id.Address(), work, serial, now, lifetime)
+	if err != nil {
+		return nil, err
+	}
+	signature, err := Sign(identity, statement)
+	if err != nil {
+		return nil, err
+	}
+	return CheckCertificate(id, statement, signature, now)
+}
+
+// NewCertificateStatement is the statement of a certificate of serial for the
+// working key work of the mailbox a, made at now and running for lifetime:
+// valid after is MaxSkew before now, in whole seconds (PROTOCOL.md §7).
+func NewCertificateStatement(a Address, work *mldsa.PublicKey, serial uint64, now time.Time, lifetime time.Duration) ([]byte, error) {
+	after := now.UTC().Truncate(time.Second).Add(-MaxSkew)
+	return CertificateStatement(a, serial, after, after.Add(max(lifetime, 0).Truncate(time.Second)), work)
 }
 
 // SerialAt is the serial a client gives a certificate it makes at now, for a
 // mailbox whose highest serial it knows of is above, or 0 if it knows of none:
 // the seconds since 1970 at its own clock, or one above that serial when the
-// clock gives nothing higher (PROTOCOL.md §5).
+// clock gives nothing higher (PROTOCOL.md §7).
 //
 // An identity is a key, and a key keeps no record of what it signed: a mailbox
 // restored from its identity alone knows only what a server shows it, which
@@ -273,55 +283,14 @@ func SerialAt(now time.Time, above uint64) uint64 {
 	return max(uint64(max(now.Unix(), 0)), above+1)
 }
 
-// Signer returns the signer whose signatures carry the certificate: work, the
-// working key's own signer, under c.
-func (c *Certificate) Signer(work ssh.Signer) (ssh.Signer, error) {
-	return ssh.NewCertSigner(c.cert, work)
-}
-
-// CertificateBegan returns when the certificate an armored signature carries
-// began: the moment to verify a signature at when the question is whether the
-// identity ever certified its key, and not whether it is good now. A refused
-// message's Findings ask that (whoMade), and keep the start beside a
-// signature that verified (signed); a mailbox asks it of a prekey statement it
-// kept, and spends the serial of one whose certificate began less than
-// MaxSkew before its clock (signedPrekey, in the client).
-func CertificateBegan(signature []byte) (time.Time, error) {
-	blob, err := Dearmor(signature)
+// CertificateBegan returns valid after of a certificate statement, read by
+// its form alone: the moment to verify a signature under it at, when the
+// question is whether the identity ever certified its key, and not whether it
+// is good now. A refused message's Findings ask that (whoMade).
+func CertificateBegan(statement []byte) (time.Time, error) {
+	c, _, err := parseCertificate(statement)
 	if err != nil {
 		return time.Time{}, err
 	}
-	key, err := signingKey(blob)
-	if err != nil {
-		return time.Time{}, err
-	}
-	cert, ok := key.(*ssh.Certificate)
-	if !ok || cert.ValidAfter > 1<<62 {
-		return time.Time{}, fmt.Errorf("%w: the signing key is not a certificate", ErrCertificate)
-	}
-	return time.Unix(int64(cert.ValidAfter), 0).UTC(), nil
-}
-
-// signingKey returns the public key an SSHSIG blob says it was signed with:
-// after "SSHSIG" and the version, a length-prefixed key in SSH wire form. The
-// key must be in its one encoding, so a certificate has one set of bytes for
-// each value its identity's signature on it has (an ECDSA s has two).
-func signingKey(blob []byte) (ssh.PublicKey, error) {
-	const magic = "SSHSIG"
-	notSig := errors.New("not an SSH signature")
-	rest, ok := bytes.CutPrefix(blob, []byte(magic))
-	if !ok || len(rest) < 8 || binary.BigEndian.Uint32(rest) != 1 {
-		return nil, notSig
-	}
-	n := binary.BigEndian.Uint32(rest[4:])
-	rest = rest[8:]
-	if uint64(n) > uint64(len(rest)) {
-		return nil, notSig
-	}
-	wire := rest[:n]
-	key, err := ssh.ParsePublicKey(wire)
-	if err != nil || !bytes.Equal(key.Marshal(), wire) {
-		return nil, errors.New("the signature's key does not parse")
-	}
-	return key, nil
+	return c.after, nil
 }

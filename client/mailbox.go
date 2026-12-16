@@ -3,14 +3,9 @@ package client
 import (
 	"bytes"
 	"context"
-	"crypto"
-	"crypto/ecdsa"
-	"crypto/ed25519"
-	"crypto/elliptic"
-	"crypto/rand"
+	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -30,7 +25,6 @@ import (
 	"github.com/dromas-dev/dromas-client/client/internal/sign"
 	"github.com/dromas-dev/dromas-client/protocol"
 	bolt "go.etcd.io/bbolt"
-	"golang.org/x/crypto/ssh"
 )
 
 // DefaultBase is the server every mailbox talks to unless told otherwise.
@@ -80,11 +74,6 @@ type Options struct {
 	RootCAs *x509.CertPool
 	// Now is the clock; time.Now if nil.
 	Now func() time.Time
-	// IdentityType is the type of identity key Init makes for a new mailbox,
-	// one of MadeIdentityTypes: protocol.IdentityEd25519 if empty, and that is
-	// the one to use. Every client verifies every type PROTOCOL.md §4.1
-	// defines. An existing identity key is used as it is, whatever this says.
-	IdentityType string
 	// WorkingKey has Init register the mailbox it makes or restores under a
 	// certificate (dromas init --offline), whose working key then signs, and
 	// not by its identity, the default (PROTOCOL.md §5). A restore whose
@@ -144,29 +133,17 @@ type Options struct {
 	// meets of its version, for the caller to say once its command is done
 	// ([Versions]). Otherwise each Mailbox keeps its own.
 	Versions *Versions
-	// Agent is the socket of an ssh-agent that may hold the identity's private
-	// key; empty for none. A signature takes the agent's key that matches the
-	// identity first, and the key file only where the agent holds none
-	// ([IdentityLockedError]).
-	Agent string
 	// Passphrase, if not nil, is asked for the passphrase of an identity key
-	// file that has one, when a signature needs the key and Agent holds none: it
-	// returns [ErrNoPassphrase] where it has none to give. With none asked, a
-	// key file with a passphrase is an [IdentityLockedError].
+	// file that age -p wrapped, which only a mailbox under certificates reads,
+	// when a signature needs the key: it returns [ErrNoPassphrase] where it has
+	// none to give. With none asked, a wrapped key file is an
+	// [IdentityLockedError].
 	Passphrase func(file string) ([]byte, error)
-	// KeepIdentity keeps the identity's private key, once a passphrase unlocks it
-	// from its key file, for every later command of this Mailbox, as a resident
-	// recv needs. A key an agent holds is had from the agent at each command.
-	// Without KeepIdentity, each command that signs with the identity has its key
-	// again, and lets go of it when it ends.
+	// KeepIdentity keeps the identity's private key, once it is read, for every
+	// later command of this Mailbox, as a resident recv needs. Without it, each
+	// command that signs with the identity reads its key again, and lets go of
+	// it when it ends.
 	KeepIdentity bool
-	// AddToAgent has a key file that a passphrase unlocked added to Agent, as
-	// ssh_config's AddKeysToAgent does, for AgentLifetime if that is not zero.
-	// An agent that does not take it fails nothing, as in ssh: NotAdded, if
-	// not nil, is told why, and the command goes on with the key.
-	AddToAgent    bool
-	AgentLifetime time.Duration
-	NotAdded      func(error)
 	// UnsafeInboxPermissions runs every command on the mailbox where others
 	// can write one of its directories (judgedDirs), an outbox entry, or a
 	// message inbox-dir or held/ keeps, or another user owns one, which the
@@ -199,8 +176,8 @@ type Mailbox struct {
 	// identity is the identity key, which signs only through sign.
 	identity *sign.Identity
 	id       *protocol.Identity
-	// unlock is where the identity's private key comes from (Options.Agent,
-	// Options.Passphrase, Options.KeepIdentity, Options.AddToAgent).
+	// unlock is where the identity's private key comes from
+	// (Options.Passphrase, Options.KeepIdentity).
 	unlock unlocking
 	// workingKey has Init register a mailbox it makes or restores under a
 	// certificate (Options.WorkingKey).
@@ -227,8 +204,6 @@ type Mailbox struct {
 	// unsafeInbox and unsafeState are Options.UnsafeInboxPermissions and
 	// Options.UnsafeStatePermissions.
 	unsafeInbox, unsafeState bool
-	// identityType is the type of key Init makes when the mailbox has none.
-	identityType string
 	// waiting is told when a command waits for the mailbox's lock ([Mailbox.hold]).
 	waiting func()
 	// drainTime bounds a Receive's drain (Options.DrainTime).
@@ -307,7 +282,7 @@ func newMailbox(dir string, opt Options) (*Mailbox, error) {
 	if d := opt.CertificateLifetime; d != 0 && (d <= protocol.TTL+protocol.MaxSkew || d > protocol.MaxCertificateLifetime || d%time.Second != 0) {
 		return nil, fmt.Errorf("%v is no certificate lifetime: %s", d, CertificateLifetimeRule)
 	}
-	b := &Mailbox{dir: dir, layout: opt.Layout.resolved(dir), configFile: opt.ConfigFile, policySet: opt.Policy, prekeyLife: opt.PrekeyLifetime, certLife: opt.CertificateLifetime, unsafeInbox: opt.UnsafeInboxPermissions, unsafeState: opt.UnsafeStatePermissions, base: strings.TrimRight(opt.Base, "/"), http: opt.HTTPClient, now: opt.Now, identityType: opt.IdentityType, workingKey: opt.WorkingKey, revocationFile: opt.RevocationFile, waiting: opt.Waiting, slot: make(chan struct{}, 1), unlock: unlocking{agent: opt.Agent, passphrase: opt.Passphrase, keep: opt.KeepIdentity, add: opt.AddToAgent, lifetime: opt.AgentLifetime, notAdded: opt.NotAdded}}
+	b := &Mailbox{dir: dir, layout: opt.Layout.resolved(dir), configFile: opt.ConfigFile, policySet: opt.Policy, prekeyLife: opt.PrekeyLifetime, certLife: opt.CertificateLifetime, unsafeInbox: opt.UnsafeInboxPermissions, unsafeState: opt.UnsafeStatePermissions, base: strings.TrimRight(opt.Base, "/"), http: opt.HTTPClient, now: opt.Now, workingKey: opt.WorkingKey, revocationFile: opt.RevocationFile, waiting: opt.Waiting, slot: make(chan struct{}, 1), unlock: unlocking{passphrase: opt.Passphrase, keep: opt.KeepIdentity}}
 	if b.base == "" {
 		b.base = DefaultBase
 	}
@@ -320,9 +295,6 @@ func newMailbox(dir string, opt Options) (*Mailbox, error) {
 	}
 	if opt.RootCAs != nil && opt.HTTPClient != nil {
 		return nil, errors.New("RootCAs sets the default HTTP client's CAs, and an HTTPClient given says its own: set the CAs in its transport")
-	}
-	if b.identityType != "" && !slices.Contains(MadeIdentityTypes(), b.identityType) {
-		return nil, fmt.Errorf("this client makes no identity key of type %q: %s", b.identityType, strings.Join(MadeIdentityTypes(), " or "))
 	}
 	var tickets *ticketCache
 	if b.http == nil {
@@ -626,13 +598,11 @@ func (b *Mailbox) init(ctx context.Context) (*Mailbox, error) {
 	if err := CheckLayout(b.dir, b.layout); err != nil {
 		return nil, err
 	}
-	// A mailbox with identity.pub and no key file has its key in an agent. A
-	// name counts as there where Lstat finds it, so a link to nothing, or a file
-	// that cannot be read, never counts as no identity, and a volume not mounted
-	// makes no new address. An identity.pub that cannot be read is refused. A key
-	// file that cannot be read, beside a readable identity.pub, is not used: the
-	// key must come from the agent, and init fails as identity_locked where the
-	// agent does not hold it.
+	// A mailbox with identity.pub and no key file has its key kept elsewhere
+	// (client/certrequest.go). A name counts as there where Lstat finds it, so
+	// a link to nothing, or a file that cannot be read, never counts as no
+	// identity, and a volume not mounted makes no new address. An identity.pub
+	// that cannot be read is refused.
 	key, err := present(b.path("identity"))
 	if err != nil {
 		return nil, err
@@ -669,9 +639,6 @@ func (b *Mailbox) init(ctx context.Context) (*Mailbox, error) {
 		if err := b.writeIdentityPub(b.id.PublicKey()); err != nil {
 			return nil, err
 		}
-	}
-	if t := b.identityType; t != "" && t != b.id.Type() {
-		return nil, fmt.Errorf("this mailbox's identity is already a key of the type %s: its address is that key's, so its type cannot change", b.id.Type())
 	}
 	if err := b.bindState(); err != nil {
 		return nil, err
@@ -950,67 +917,43 @@ func there[T any](b *Mailbox, f func() (T, error)) func() (T, error) {
 	}
 }
 
-// MadeIdentityTypes returns the identity key types Init makes a new identity
-// of: Ed25519 and P-256. Every client verifies the security-key types of
-// PROTOCOL.md §4.1 too, and a mailbox whose identity is one, held by an agent,
-// runs as any other; only a security key makes one.
-func MadeIdentityTypes() []string { return []string{protocol.IdentityEd25519, protocol.IdentityP256} }
+// newKey makes a new ML-DSA-87 private key from a fresh seed (PROTOCOL.md
+// §12.1): an identity key, or a working key.
+func newKey() (*mldsa.PrivateKey, error) { return mldsa.GenerateKey(mldsa.MLDSA87()) }
 
-// workingKeyType is the type of every working key this client makes:
-// Ed25519, a type every identity key type of PROTOCOL.md §4.1 certifies
-// (protocol.WorkingKeyTypes).
-const workingKeyType = protocol.IdentityEd25519
-
-// newKey makes a new private key of the SSH key type t: an identity key, or a
-// working key (workingKeyType).
-func newKey(t string) (crypto.Signer, error) {
-	switch t {
-	case protocol.IdentityEd25519:
-		_, priv, err := ed25519.GenerateKey(rand.Reader)
-		return priv, err
-	case protocol.IdentityP256:
-		return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	}
-	return nil, fmt.Errorf("this client makes no key of type %q: %s", t, strings.Join(MadeIdentityTypes(), " or "))
-}
-
-// newIdentityKey makes a new identity key, written as ssh-keygen writes one
-// with no passphrase and no comment: Ed25519, unless the mailbox was told another
-// type this client can make. It is the one writer of the identity's key file,
-// and Init calls it only to make a new identity, where neither the key file nor
-// identity.pub is there.
+// newIdentityKey makes a new identity key, written as a key file, the seed
+// alone (protocol.MarshalKey), mode 0600. It is the one writer of the
+// identity's key file, and Init calls it only to make a new identity, where
+// neither the key file nor identity.pub is there.
 func (b *Mailbox) newIdentityKey() error {
-	t := b.identityType
-	if t == "" {
-		t = protocol.IdentityEd25519
-	}
-	priv, err := newKey(t)
+	priv, err := newKey()
 	if err != nil {
 		return err
 	}
-	block, err := ssh.MarshalPrivateKey(priv, "")
-	if err != nil {
-		return err
-	}
-	sshPub, err := ssh.NewPublicKey(priv.Public())
+	file, err := protocol.MarshalKey(priv)
 	if err != nil {
 		return err
 	}
 	if err := makeDir(filepath.Dir(b.path("identity"))); err != nil {
 		return err
 	}
-	if err := writeKey(b.path("identity"), pem.EncodeToMemory(block)); err != nil {
+	if err := writeKey(b.path("identity"), file); err != nil {
 		return err
 	}
 	step("identity key written")
-	return b.writeIdentityPub(sshPub)
+	return b.writeIdentityPub(priv.PublicKey())
 }
 
-// writeIdentityPub writes identity.pub, the identity's public key as ssh-keygen
-// writes it beside a key. It goes after the private key, so a refused key leaves
-// nothing behind, and init writes it again from the key wherever it is missing.
-func (b *Mailbox) writeIdentityPub(pub ssh.PublicKey) error {
-	return writeFile(b.path("identity.pub"), ssh.MarshalAuthorizedKey(pub))
+// writeIdentityPub writes identity.pub, the identity's public key as
+// "openssl pkey -pubout" writes it beside a key. It goes after the private
+// key, so a refused key leaves nothing behind, and init writes it again from
+// the key wherever it is missing.
+func (b *Mailbox) writeIdentityPub(pub *mldsa.PublicKey) error {
+	file, err := protocol.MarshalPublicKey(pub)
+	if err != nil {
+		return err
+	}
+	return writeFile(b.path("identity.pub"), file)
 }
 
 // loadIdentity reads the identity's public key (identityPublicKey), and writes
@@ -1021,14 +964,11 @@ func (b *Mailbox) loadIdentity() error {
 	if err != nil {
 		return err
 	}
-	id, err := protocol.IdentityOf(pub)
-	if errors.Is(err, protocol.ErrIdentityType) {
-		return fmt.Errorf("the identity key is of the type %s, and this client runs a mailbox on %s", pub.Type(), strings.Join(protocol.IdentityTypes(), " or "))
-	}
+	id, err := protocol.NewIdentity(pub)
 	if err != nil {
 		return err
 	}
-	b.identity, b.id = sign.NewIdentity(pub, b.unlockIdentity, b.finished), id
+	b.identity, b.id = sign.NewIdentity(id, b.unlockIdentity, b.finished), id
 	// Beside a state file the address is whose that state is, so no command runs
 	// on it, or rewrites it, under another identity. It is read here, and the state
 	// file only under its lock, which a running command holds (stateIsOurs).
@@ -1060,8 +1000,13 @@ func (b *Mailbox) loadIdentity() error {
 type prekeyRecord struct {
 	Statement protocol.Bytes `json:"statement"`
 	Signature protocol.Bytes `json:"signature"`
-	Made      string         `json:"made"`
-	Taken     string         `json:"taken,omitempty"`
+	// Certificate and CertificateSignature are the certificate the statement
+	// is signed under, as a registration or a renewal carries it beside the
+	// statement (PROTOCOL.md §5.2): none where the identity signed it.
+	Certificate          protocol.Bytes `json:"certificate,omitempty"`
+	CertificateSignature protocol.Bytes `json:"certificate_signature,omitempty"`
+	Made                 string         `json:"made"`
+	Taken                string         `json:"taken,omitempty"`
 	// Going is set once the mailbox has decided to delete the key, before any
 	// of its files goes (removePrekey), so a key pruned is told from a key lost.
 	Going bool `json:"going,omitempty"`
@@ -1197,7 +1142,11 @@ func (b *Mailbox) makePrekey(ctx context.Context, serial uint64, st *ownRead) (*
 	if err != nil {
 		return nil, err
 	}
-	rec, err := json.Marshal(prekeyRecord{Statement: p.Statement(), Signature: sig, Made: made.Format(protocol.TimeLayout)})
+	kept := prekeyRecord{Statement: p.Statement(), Signature: sig, Made: made.Format(protocol.TimeLayout)}
+	if cert != nil {
+		kept.Certificate, kept.CertificateSignature = cert.Statement(), cert.Signature()
+	}
+	rec, err := json.Marshal(kept)
 	if err != nil {
 		return nil, err
 	}
@@ -1236,7 +1185,9 @@ func (b *Mailbox) begin(serial uint64) error {
 			// A certificate its identity holder gave at that serial stays
 			// (InstallCertificate): only its request's working key is in it.
 			if !b.installedAt(old) {
-				names = append(names, b.workStem(old), b.workStem(old)+".pub", b.workStem(old)+"-cert.pub")
+				for _, ext := range workFiles {
+					names = append(names, b.workStem(old)+ext)
+				}
 			}
 			for _, name := range names {
 				if err := removeIfExists(name); err != nil {

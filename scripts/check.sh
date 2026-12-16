@@ -12,8 +12,10 @@
 #                            account (scripts/windows-as-account.ps1)
 #
 # The tests build with -tags dromas_nofsync, so no write is flushed to the
-# disk (client/fsync.go): a test kills a process, never the machine. -short
-# skips the long tests, each of which says so; CI never passes it. On macOS,
+# disk (client/fsync.go) but bbolt's one flush of each database it makes,
+# which no option of bbolt's skips: a test kills a process, never the
+# machine. -short skips the long tests, each of which says so; CI never
+# passes it. On macOS,
 # Windows and the BSDs ./sh is left to the Linux runs: the script is held to
 # GNU's and uutils' tools (README.md § Stock tools instead of Go), and its tests, a few
 # thousand short processes, take from 3 to more than 20 minutes on a Mac,
@@ -48,12 +50,6 @@ case $(uname -s) in
   # Their base systems ship sha256(1) and no sha256sum: the vectors' hashes
   # are held to sha256sum on every other runner.
   OpenBSD | NetBSD | DragonFly) allowed+=(-e 'sha256sum is not installed') ;;
-esac
-case $(uname -s) in
-  # Its base system's ssh-keygen is built without security keys, and DPorts
-  # builds no openssh-portable package: the security-key vectors are held to
-  # ssh-keygen on every other runner.
-  DragonFly) allowed+=(-e 'this ssh-keygen reads no') ;;
 esac
 case $(uname -s) in
   # /dev/shm, which TestAllowingASenderCrossesFilesystems writes to, is Linux's

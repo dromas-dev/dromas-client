@@ -18,7 +18,6 @@ import (
 	"github.com/dromas-dev/dromas-client/internal/fakeserver"
 	"github.com/dromas-dev/dromas-client/internal/forge"
 	"github.com/dromas-dev/dromas-client/protocol"
-	"golang.org/x/crypto/ssh"
 )
 
 // A working key can be taken without the identity, so an identity can revoke
@@ -32,10 +31,10 @@ func keptList(b *client.Mailbox, of protocol.Address) bool {
 
 // messageAs injects a message that signer signed as mailbox from, to mailbox to, as an
 // operator delivering what a thief made.
-func messageAs(t *testing.T, e *env, from, to *client.Mailbox, signer ssh.Signer, body string) {
+func messageAs(t *testing.T, e *env, from, to *client.Mailbox, signer forge.Signer, body string) {
 	t.Helper()
 	line := e.line(from.Identity().Document(), from.Address(), to.Address(), body)
-	e.seal(to, line, forge.Sign(t, signer, line, to.Address()))
+	e.seal(to, forge.Sign(t, signer, line)...)
 }
 
 // A mailbox renews under a new certificate and revokes every one before it. A message
@@ -208,7 +207,7 @@ func TestOnlyTheIdentitysHighestRevocationCounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	byWorker, err := protocol.Sign(worker(t, a), forged.Statement(), protocol.RevokedCertsNamespace(a.Address()))
+	byWorker, err := protocol.Sign(worker(t, a).Key, forged.Statement())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,15 +301,15 @@ func TestALaterCertificateOutranksAnyPrekeySerial(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.Serial = protocol.MaxSerial
-	sig, err := protocol.Sign(stolen, p.Statement(), protocol.PrekeyNamespace(a.Address()))
+	sig, err := protocol.Sign(stolen.Key, p.Statement())
 	if err != nil {
 		t.Fatal(err)
 	}
-	pass, _, err := protocol.NewPass(stolen, a.Address(), strings.TrimPrefix(e.srv.URL, "http://"), e.clock.Now())
+	pass, _, err := protocol.NewPass(stolen.Key, a.Address(), stolen.Rank(), strings.TrimPrefix(e.srv.URL, "http://"), e.clock.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, _ := json.Marshal(protocol.PrekeyRequest{Prekey: p.Statement(), PrekeySignature: sig})
+	body, _ := json.Marshal(stolen.Renewal(p.Statement(), sig))
 	req, _ := http.NewRequest(http.MethodPut, e.srv.URL+"/v1/"+a.Address().String()+"/prekey", bytes.NewReader(body))
 	req.Header.Set("Authorization", pass)
 	resp, err := http.DefaultClient.Do(req)
@@ -336,7 +335,7 @@ func TestALaterCertificateOutranksAnyPrekeySerial(t *testing.T) {
 	// And never back: the thief's statement, served again, is a rollback.
 	e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if r.Method == http.MethodGet && r.URL.Path == "/v1/"+a.Address().String() {
-			fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: a.Identity().Document(), Prekey: p.Statement(), PrekeySignature: sig})
+			fakeserver.WriteJSON(w, http.StatusOK, stolen.Served(a.Identity().Document(), p.Statement(), sig))
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -499,7 +498,7 @@ func TestASendNamesItsStatement(t *testing.T) {
 			t.Fatal(err)
 		}
 		p.Serial += 5
-		sig, err := protocol.Sign(worker(t, b), p.Statement(), protocol.PrekeyNamespace(b.Address()))
+		sig, err := protocol.Sign(worker(t, b).Key, p.Statement())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -507,7 +506,7 @@ func TestASendNamesItsStatement(t *testing.T) {
 		e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 			switch {
 			case r.Method == http.MethodGet && r.URL.Path == mailboxPath(b):
-				fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: b.Identity().Document(), Prekey: p.Statement(), PrekeySignature: sig})
+				fakeserver.WriteJSON(w, http.StatusOK, worker(t, b).Served(b.Identity().Document(), p.Statement(), sig))
 				return
 			case r.Method == http.MethodPost && r.URL.Path == mailboxPath(b)+"/messages" && query == "":
 				query = r.URL.RawQuery
@@ -543,7 +542,7 @@ func TestARefusedMessageTheIdentitySignedKeepsItsSigner(t *testing.T) {
 	}
 	line := e.line(a.Identity().Document(), a.Address(), b.Address(), "refused for its msg_id")
 	line = bytes.Replace(line, []byte(`"msg_id":"`), []byte(`"msg_id":"!`), 1)
-	e.seal(b, line, forge.Sign(t, identityKey(t, a), line, b.Address()))
+	e.seal(b, forge.Sign(t, identityKey(t, a), line)...)
 	res := receive(t, b)
 	if len(res.Refused) != 1 {
 		t.Fatalf("%+v", res)

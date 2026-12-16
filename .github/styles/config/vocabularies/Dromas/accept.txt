@@ -7,22 +7,14 @@ verifiers?
 preimages?
 pseudorandom
 unpadded
-cofactor
 noncharacters?
-mpint
 KEMs?
-ECDSA
 NIST
-SSHSIG
-libsodium
-libcrypto
 coreutils
 uutils
 launchd
 rcctl
 sshd
-ssh_config
-askpass
 syslog
 filesystems?
 dnf
@@ -31,6 +23,8 @@ zypper
 typage
 testkit
 (send|lookup|fetch|retry|ssh|openssl|OpenSSL)'s
+(?i)openssl
+pkeyutl
 undetectably
 reattribute
 Debian
@@ -48,3 +42,4 @@ GitHub CLI
 recv
 addr
 umask
+Wycheproof

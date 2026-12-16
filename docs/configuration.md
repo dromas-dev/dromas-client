@@ -52,7 +52,7 @@ Each setting takes its value from the first of these sources that sets it:
 3. The config file
 4. The default
 
-`dromas config` prints the value of each setting in effect and where the value came from. It leaves out a setting that nothing sets: `ca-file`, `askpass`, `certificate-lifetime`, and each key of the `[policy]` and `[recv]` tables appear only when a source sets them.
+`dromas config` prints the value of each setting in effect and where the value came from. It leaves out a setting that nothing sets: `ca-file`, `certificate-lifetime`, and each key of the `[policy]` and `[recv]` tables appear only when a source sets them.
 
 ### Paths
 
@@ -92,7 +92,7 @@ The directory that holds `inbox/`, `held/`, `refused/`, and `sent/`. The mailbox
 - Default: `<base-dir>/identity`
 - Flag: `--identity-file`
 
-The identity's private key, as an OpenSSH key file. The identity is the mailbox's address, so back up this file. Like ssh, `dromas` rejects the file if other users can access it.
+The identity's private key, as a PEM file of its seed that `openssl` reads. The identity is the mailbox's address, so back up this file. Like ssh, `dromas` rejects the file if other users can access it.
 
 ### `rotating-keys-dir`
 
@@ -145,24 +145,6 @@ How long each new prekey is valid. A shorter lifetime limits how long a stolen p
 
 For a mailbox that signs under a certificate (`dromas init --offline`), how long each certificate that the mailbox makes is valid.
 
-### `agent`
-
-- Type: socket path, `$VAR`, `SSH_AUTH_SOCK`, or `none`
-- Default: `$XDG_RUNTIME_DIR/dromas/agent.sock`, or `dromas/agent.sock` in your cache directory; `none` on Windows
-- Flag: `--agent`
-- Environment: `DROMAS_AGENT`
-
-The socket of the ssh-agent that holds the identity's key. `dromas` interprets the value the same way that ssh interprets `IdentityAgent` in ssh_config. `dromas agent start` starts an agent at this socket. See [Protect the identity key](guide.md#protect-the-identity-key).
-
-### `askpass`
-
-- Type: program
-- Default: none
-- Flag: `--askpass`
-- Environment: `DROMAS_ASKPASS`
-
-A program that prints the passphrase of the identity's key file, as `SSH_ASKPASS` does for ssh. If the name has no path separator, `dromas` looks up the program on `PATH` when it runs the program.
-
 ### `no-prompt`
 
 - Type: boolean
@@ -170,16 +152,7 @@ A program that prints the passphrase of the identity's key file, as `SSH_ASKPASS
 - Flag: `--no-prompt`
 - Environment: `DROMAS_NO_PROMPT`
 
-When `true`, `dromas` never prompts for the passphrase at a terminal. The `askpass` program still runs.
-
-### `add-keys-to-agent`
-
-- Type: `no`, `yes`, or a time of at least `1s`
-- Default: `no`
-- Flag: `--add-keys-to-agent`
-- Environment: `DROMAS_ADD_KEYS_TO_AGENT`
-
-Whether to add the identity's key to the agent after a passphrase unlocks the key file, as `AddKeysToAgent` does in ssh_config. A time sets how long the agent keeps the key.
+When `true`, `dromas` never prompts at a terminal for the passphrase of an identity key file that `age -p` wraps. See [Protect the identity key](guide.md#protect-the-identity-key).
 
 ### `unsafe-inbox-permissions`
 
@@ -298,5 +271,4 @@ In addition to the variables listed with each key in the preceding sections, `dr
 | `XDG_CONFIG_HOME` | The parent of the config directory, when set to an absolute path |
 | `XDG_DATA_HOME` | The parent of the paths that `dromas init` writes for `base-dir`, `mail-dir`, and `identity-file`, when set to an absolute path |
 | `XDG_STATE_HOME` | The parent of the path that `dromas init` writes for `rotating-keys-dir`, when set to an absolute path |
-| `XDG_RUNTIME_DIR` | The parent of the default `agent` socket |
 | `LOCALAPPDATA` | On Windows, the parent of the config directory when `XDG_CONFIG_HOME` isn't set, and of the default `base-dir` when `XDG_DATA_HOME` isn't set, when set to an absolute path |

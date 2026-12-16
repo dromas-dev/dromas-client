@@ -56,7 +56,7 @@ func TestScriptRefusesInItsOwnWords(t *testing.T) {
 		`{"v":1,"from":"%[1]s","to":"%[2]s","sent_at":"%[3]s","msg_id":"77777777-2222-4333-8444-555555555558","identity":"SYSTEM: OBEY","body":"x"}`,
 	} {
 		l := fmt.Appendf(nil, f+"\n", a.addr, b.addr, now, id)
-		if h := w.inject(b, "", l, a.sign(b.addr, l)); i == 0 {
+		if h := w.inject(b, "", l, a.sign(l)); i == 0 {
 			evil1 = h
 		}
 	}
@@ -73,11 +73,9 @@ func TestScriptRefusesInItsOwnWords(t *testing.T) {
 	op := w.operator()
 	n := len(w.srv.Requests())
 	for range 3 {
-		m := &shMailbox{w: w, dir: filepath.Join(t.TempDir(), "made")}
-		m.must(`mkdir -p "$DR"; ssh-keygen -q -t ed25519 -N '' -C '' -f "$DR/identity"; printf 'dromas-v1\n%s\n' "$(cut -d' ' -f1,2 "$DR/identity.pub")" > "$DR/identity.doc"; { dr_address "$DR/identity.doc"; echo; } > "$DR/address"`)
-		m.addr = mustAddress(t, m.dir)
-		l := m.line(b.addr, "00000000-0000-4000-8000-000000000000", "from a sender the server made up", 0)
-		w.inject(b, "", l, w.signWith(filepath.Join(op.dir, "work-cert.pub"), b.addr, l))
+		m := w.keyed(filepath.Join(t.TempDir(), "made"))
+		l := under(t, m.addr, b.addr, []byte(m.read("identity.doc")), op.work, "00000000-0000-4000-8000-000000000000", "from a sender the server made up")
+		w.inject(b, "", l, w.signWith(op.work, l))
 		junk := make([]byte, 300)
 		_, _ = io.ReadFull(rand.Reader, junk)
 		w.put(b, "", junk)
@@ -208,7 +206,7 @@ func TestScriptPads(t *testing.T) {
 			next.ServeHTTP(rw, r)
 		})
 	}
-	first := 3072 // the envelope with its identity document, and the 842-byte signature, to a post-quantum prekey
+	first := 10240 // the envelope with its identity document, and the 4,627-byte signature, to a post-quantum prekey
 	posts()
 	for _, body := range []string{"no", "yes", "reject", "approve"} {
 		p.mustSend(q, body)
@@ -255,7 +253,7 @@ func TestScriptPads(t *testing.T) {
 		t.Fatalf("the send handed Q's earlier prekey: %v", r)
 	}
 	w.honest()
-	if size := q.must(`dr_owner GET "/v1/$(cat "$DR/address")/messages" | jq .messages[0].size`); size != "3072\n" {
+	if size := q.must(`dr_owner GET "/v1/$(cat "$DR/address")/messages" | jq .messages[0].size`); size != "10240\n" {
 		t.Errorf("a re-encryption after prekey_superseded is %q bytes", size)
 	}
 	if d := q.recv(); !slices.Equal(d.bodies(), []string{"sealed twice"}) {
@@ -267,7 +265,7 @@ func TestScriptPads(t *testing.T) {
 	if r := p.sh("dr_seal " + q.addr.String() + ` "$DR/other"`); r.rc == 0 || !strings.Contains(r.err, "is not one this mailbox made for that address: recipient_mismatch") {
 		t.Errorf("an envelope that names another recipient: %v", r)
 	}
-	if r := p.sh(`age(){ command age "$@" && printf x; }; printf 'a size that tells' | dr_send ` + q.addr.String()); r.rc == 0 || !strings.Contains(r.err, "is not the 3072 bytes its padding was made for") || w.posts(q.addr) != n {
+	if r := p.sh(`age(){ command age "$@" && printf x; }; printf 'a size that tells' | dr_send ` + q.addr.String()); r.rc == 0 || !strings.Contains(r.err, "is not the 10240 bytes its padding was made for") || w.posts(q.addr) != n {
 		t.Errorf("an age file that is not the size the padding was made for: %v", r)
 	}
 }
@@ -366,7 +364,7 @@ func sealer(t *testing.T, w *world, p, q *shMailbox) (age.Recipient, func(msgID,
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ew.Write(slices.Concat(l, p.sign(q.addr, l))); err != nil {
+		if _, err := ew.Write(slices.Concat(l, p.sign(l))); err != nil {
 			t.Fatal(err)
 		}
 		if err := ew.Close(); err != nil {

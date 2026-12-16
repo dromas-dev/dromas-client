@@ -9,11 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"strconv"
 	"time"
-
-	"golang.org/x/crypto/ssh"
 
 	"github.com/dromas-dev/dromas-client/protocol"
 )
@@ -108,7 +105,7 @@ func (b *Mailbox) known(ctx context.Context) (*own, error) {
 		// Its own record, so judged as one: whether this identity signed it
 		// or certified the key that did, by every rule but a certificate's
 		// dates (CheckCertificateRecord).
-		o.statement, o.signer, o.bad = protocol.VerifyPrekeyRecord(b.id, br.Prekey, br.PrekeySignature)
+		o.statement, o.signer, o.bad = protocol.VerifyPrekeyRecord(b.id, br.Prekey, br.PrekeySignature, br.Certificate, br.CertificateSignature)
 		if o.bad == nil {
 			if err := b.noteServed(o, br.Prekey); err != nil {
 				return o, err
@@ -203,16 +200,11 @@ func (b *Mailbox) noteServed(o *own, served []byte) error {
 
 // certifiedHere reports whether c certifies a working key this mailbox made: the
 // one it keeps at c's serial. It compares the key certified, never the
-// certificate's bytes, which a certificate an ECDSA identity signed does not
-// fix (PROTOCOL.md §5).
+// certificate's bytes: the identity may sign one statement twice, and its
+// holder may certify one key in two certificates of one serial.
 func (b *Mailbox) certifiedHere(c *protocol.Certificate) bool {
-	line, err := os.ReadFile(b.workStem(c.Serial()) + "-cert.pub") //nolint:gosec // a path inside the mailbox's own directory
-	if err != nil {
-		return false
-	}
-	key, _, _, _, err := ssh.ParseAuthorizedKey(line)
-	own, ok := key.(*ssh.Certificate)
-	return err == nil && ok && bytes.Equal(own.Key.Marshal(), c.WorkingKey().Marshal())
+	own, err := readPublicKey(b.workStem(c.Serial()) + ".pub")
+	return err == nil && own.Equal(c.WorkingKey())
 }
 
 // showsTaken reports whether nm, a statement the mailbox did not make or nil,

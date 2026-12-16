@@ -1,7 +1,6 @@
 package client
 
 import (
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/url"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/dromas-dev/dromas-client/client/internal/sign"
 	"github.com/dromas-dev/dromas-client/protocol"
-	"golang.org/x/crypto/ssh"
 )
 
 // A mailbox that signs under certificates (signer.go) has its identity
@@ -23,58 +21,73 @@ import (
 // client makes a new working key, with a new certificate, each time it makes
 // a new prekey under a certificate, where the identity's key is here: work/<n>
 // is the working key of certificate n, made with prekey n, in the files
-// ssh-keygen keeps for one,
+// OpenSSL reads and writes for one,
 //
-//	work/<n>            the working key, OpenSSH format
-//	work/<n>.pub        its public key
-//	work/<n>-cert.pub   its certificate, serial n
+//	work/<n>            the working key: its seed alone, PKCS #8 PEM (protocol.MarshalKey)
+//	work/<n>.pub        its public key, as openssl pkey -pubout writes it
+//	work/<n>.cert       its certificate's statement, serial n (PROTOCOL.md §7)
+//	work/<n>.cert.sig   the identity's signature over that statement
 //
-// so "ssh-keygen -Y sign -f work/<n>-cert.pub" signs with it. Where the
+// so "openssl pkeyutl -sign -rawin -inkey work/<n>" signs with it. Where the
 // identity's key is not here, a renewal is signed under the certificate in
 // use (heldWorker), and its identity holder certifies the next working key
 // (certrequest.go): between certificates, the mailbox renews under its
-// current one (PROTOCOL.md §12.7). The one in use is the one under the certificate of the prekey this
-// mailbox published last. Older ones are deleted once a prekey under a later
-// certificate is published: the server then takes no pass under them, and
-// what they signed is already signed. A mailbox whose identity signs keeps
-// none.
+// current one (PROTOCOL.md §12.7). The one in use is the one under the
+// certificate of the prekey this mailbox published last. Older ones are
+// deleted once a prekey under a later certificate is published: the server
+// then takes no pass under them, and what they signed is already signed. A
+// mailbox whose identity signs keeps none.
 
 func (b *Mailbox) workStem(n uint64) string { return b.path("work", strconv.FormatUint(n, 10)) }
+
+// workFiles are the extensions of a working key's files after its stem, the
+// key first and its certificate last.
+var workFiles = []string{"", ".pub", ".cert", ".cert.sig"}
+
+// writeWork keeps the working key whose key file is file under certificate c,
+// as work/<serial>: the key and its public key first, then the certificate,
+// its signature last, so a working key with no whole certificate is one that
+// signed nothing.
+func (b *Mailbox) writeWork(file []byte, c *protocol.Certificate) error {
+	stem := b.workStem(c.Serial())
+	if err := makeDir(b.path("work")); err != nil {
+		return err
+	}
+	pub, err := protocol.MarshalPublicKey(c.WorkingKey())
+	if err != nil {
+		return err
+	}
+	if err := writeKey(stem, file); err != nil {
+		return err
+	}
+	if err := writeFile(stem+".pub", pub); err != nil {
+		return err
+	}
+	if err := writeFile(stem+".cert", c.Statement()); err != nil {
+		return err
+	}
+	return writeFile(stem+".cert.sig", c.Signature())
+}
 
 // makeWork makes working key n and its certificate, running for lifetime,
 // new whatever the mailbox holds of them, and returns the key's signer under
 // the certificate: it is called for a statement not yet signed, which nothing
-// the mailbox holds of n has signed either.
+// the mailbox holds of n has signed either. Each certificate certifies a new
+// working key (PROTOCOL.md §7).
 func (b *Mailbox) makeWork(n uint64, lifetime time.Duration) (*sign.Work, *protocol.Certificate, error) {
-	stem := b.workStem(n)
-	if err := makeDir(b.path("work")); err != nil {
-		return nil, nil, err
-	}
-	priv, err := newKey(workingKeyType)
+	priv, err := newKey()
 	if err != nil {
 		return nil, nil, err
 	}
-	block, err := ssh.MarshalPrivateKey(priv, "")
+	file, err := protocol.MarshalKey(priv)
 	if err != nil {
 		return nil, nil, err
 	}
-	sshPub, err := ssh.NewPublicKey(priv.Public())
+	cert, err := b.identity.Certify(priv.PublicKey(), n, b.now(), lifetime)
 	if err != nil {
 		return nil, nil, err
 	}
-	cert, err := b.identity.Certify(b.id, sshPub, n, b.now(), lifetime)
-	if err != nil {
-		return nil, nil, err
-	}
-	// The certificate last: a key with no certificate is one that signed
-	// nothing, and is made again.
-	if err := writeKey(stem, pem.EncodeToMemory(block)); err != nil {
-		return nil, nil, err
-	}
-	if err := writeFile(stem+".pub", ssh.MarshalAuthorizedKey(sshPub)); err != nil {
-		return nil, nil, err
-	}
-	if err := writeFile(stem+"-cert.pub", ssh.MarshalAuthorizedKey(cert.PublicKey())); err != nil {
+	if err := b.writeWork(file, cert); err != nil {
 		return nil, nil, err
 	}
 	return b.worker(n)
@@ -106,7 +119,7 @@ func (b *Mailbox) certifiedSigner(serial uint64, life time.Duration, st *ownRead
 	if !errors.Is(herr, errNoHeldWorker) {
 		return nil, nil, herr // a fault of the mailbox's own, said as it is
 	}
-	return nil, nil, &IdentityLockedError{File: locked.File, Agent: locked.Agent, Reason: locked.Reason + ", and no certificate in use can sign a renewal (none is, or it has ended, began less than an hour ago, is revoked, has a working key someone else holds, or its working key cannot be read): where the identity is kept elsewhere, dromas cert request asks its holder for a certificate"}
+	return nil, nil, &IdentityLockedError{File: locked.File, Reason: locked.Reason + ", and no certificate in use can sign a renewal (none is, or it has ended, began less than an hour ago, is revoked, has a working key someone else holds, or its working key cannot be read): where the identity is kept elsewhere, dromas cert request asks its holder for a certificate"}
 }
 
 // heldWorker is the working key of the certificate in use, where that
@@ -139,13 +152,13 @@ var errNoHeldWorker = errors.New("no certificate in use can sign a renewal")
 // heldCertificates is the serial of every certificate the mailbox holds a
 // working key's certificate file of, lowest first.
 func (b *Mailbox) heldCertificates() ([]uint64, error) {
-	names, err := matching(b.path("work", "*-cert.pub"))
+	names, err := matching(b.path("work", "*.cert"))
 	if err != nil {
 		return nil, err
 	}
 	var ks []uint64
 	for _, name := range names {
-		if k, err := strconv.ParseUint(strings.TrimSuffix(filepath.Base(name), "-cert.pub"), 10, 64); err == nil {
+		if k, err := strconv.ParseUint(strings.TrimSuffix(filepath.Base(name), ".cert"), 10, 64); err == nil {
 			ks = append(ks, k)
 		}
 	}
@@ -153,35 +166,39 @@ func (b *Mailbox) heldCertificates() ([]uint64, error) {
 	return ks, nil
 }
 
+// readCertificate reads the certificate kept as stem.cert, its statement,
+// and stem.cert.sig, the identity's signature over it.
+func readCertificate(stem string) (statement, signature []byte, err error) {
+	if statement, err = os.ReadFile(stem + ".cert"); err != nil { //nolint:gosec // a path inside the mailbox's own directory
+		return nil, nil, err
+	}
+	if signature, err = os.ReadFile(stem + ".cert.sig"); err != nil { //nolint:gosec // a path inside the mailbox's own directory
+		return nil, nil, err
+	}
+	return statement, signature, nil
+}
+
 // worker returns working key n's signer under its certificate, checked
 // against the mailbox's identity at the mailbox's clock: a certificate that has
 // ended signs nothing.
 func (b *Mailbox) worker(n uint64) (*sign.Work, *protocol.Certificate, error) {
 	stem := b.workStem(n)
-	pemBytes, err := os.ReadFile(stem) //nolint:gosec // a path inside the mailbox's own directory
+	file, err := os.ReadFile(stem) //nolint:gosec // a path inside the mailbox's own directory
 	if err != nil {
 		return nil, nil, fmt.Errorf("this mailbox holds no working key %d: dromas prekey renew makes one: %w", n, err)
 	}
 	if err := checkPrivateFile(stem); err != nil {
 		return nil, nil, err
 	}
-	raw, err := ssh.ParseRawPrivateKey(pemBytes)
+	key, err := protocol.ParseKey(file)
 	if err != nil {
 		return nil, nil, fmt.Errorf("working key %d: %w", n, err)
 	}
-	work, err := ssh.NewSignerFromKey(raw)
-	if err != nil {
-		return nil, nil, fmt.Errorf("working key %d: %w", n, err)
-	}
-	line, err := os.ReadFile(stem + "-cert.pub") //nolint:gosec // a path inside the mailbox's own directory
+	statement, signature, err := readCertificate(stem)
 	if err != nil {
 		return nil, nil, err
 	}
-	key, _, _, _, err := ssh.ParseAuthorizedKey(line)
-	if err != nil {
-		return nil, nil, fmt.Errorf("working key %d's certificate: %w", n, err)
-	}
-	cert, err := protocol.CheckCertificate(b.id, key, b.now())
+	cert, err := protocol.CheckCertificate(b.id, statement, signature, b.now())
 	if errors.Is(err, protocol.ErrCertificateNotBegun) {
 		return nil, nil, refuseClock("this mailbox's certificate has not begun, by this machine's clock: the clock reads earlier than when the certificate was made. Check this machine's clock against a time source you trust. If the clock is right now and was ahead then, dromas prekey renew makes a new working key, certificate and prekey")
 	}
@@ -191,11 +208,14 @@ func (b *Mailbox) worker(n uint64) (*sign.Work, *protocol.Certificate, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("working key %d's certificate: %w", n, err)
 	}
-	signer, err := cert.Signer(work)
+	if cert.Serial() != n {
+		return nil, nil, fmt.Errorf("working key %d's certificate is of serial %d", n, cert.Serial())
+	}
+	w, err := sign.NewWork(key, cert, b.finished)
 	if err != nil {
 		return nil, nil, fmt.Errorf("working key %d does not match its certificate: %w", n, err)
 	}
-	return sign.NewWork(signer, b.finished), cert, nil
+	return w, cert, nil
 }
 
 // dropWork deletes every working key older than n, once the renewal under
@@ -203,16 +223,15 @@ func (b *Mailbox) worker(n uint64) (*sign.Work, *protocol.Certificate, error) {
 // working keys: the one under its current certificate, which signs its passes,
 // and the one the waiting prekey statement is signed with.
 func (b *Mailbox) dropWork(n uint64) error {
-	names, err := matching(b.path("work", "*-cert.pub"))
+	ks, err := b.heldCertificates()
 	if err != nil {
 		return err
 	}
-	for _, name := range names {
-		k, err := strconv.ParseUint(strings.TrimSuffix(filepath.Base(name), "-cert.pub"), 10, 64)
-		if err != nil || k >= n {
+	for _, k := range ks {
+		if k >= n {
 			continue
 		}
-		for _, ext := range []string{"", ".pub", "-cert.pub"} {
+		for _, ext := range workFiles {
 			if err := removeIfExists(b.workStem(k) + ext); err != nil {
 				return err
 			}

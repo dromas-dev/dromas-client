@@ -2,7 +2,7 @@ package protocol
 
 import (
 	"bytes"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json/jsontext"
@@ -18,8 +18,6 @@ import (
 	"unicode/utf8"
 
 	"filippo.io/age"
-	"filippo.io/edwards25519"
-	"golang.org/x/crypto/ssh"
 )
 
 // What a reader runs on bytes nobody has vouched for yet, before a signature
@@ -72,41 +70,14 @@ func fuzzIdentity(f *testing.F, mailbox string) *Identity {
 	return id
 }
 
-// splitPlaintext takes a plaintext only as an envelope line, its line feed
-// the first in the plaintext, then a signature block from its BEGIN line
-// through its first END line and the line feed after it, both cut from the
-// plaintext as they are; otherwise it gives nothing.
-func FuzzSplitPlaintext(f *testing.F) {
-	seeds(f, "plain/*.txt", "message/*.plain")
-	f.Fuzz(func(t *testing.T, p []byte) {
-		line, sig, ok := splitPlaintext(p)
-		if !ok {
-			if line != nil || sig != nil {
-				t.Fatalf("refused, with %q and %q beside it", line, sig)
-			}
-			return
-		}
-		end := "\n" + armorEnd + "\n"
-		switch {
-		case !bytes.HasPrefix(p, slices.Concat(line, sig)):
-			t.Fatal("the parts are not the plaintext's own bytes, in order")
-		case len(line) == 0 || bytes.IndexByte(line, '\n') != len(line)-1:
-			t.Fatalf("the line %q is not everything through the first line feed", line)
-		case !bytes.HasPrefix(sig, []byte(armorBegin)) || !bytes.HasSuffix(sig, []byte(end)):
-			t.Fatalf("the block %q is not from a BEGIN line through an END line", sig)
-		case bytes.Index(sig, []byte("\n"+armorEnd)) != len(sig)-len(end):
-			t.Fatalf("the block %q runs past its first END line", sig)
-		}
-	})
-}
-
 // envelopeSender and objectFields read an envelope's line before anything
 // is verified. objectFields takes only one JSON object with no name twice,
 // as the protocol reads one, and leaves each member as its raw JSON;
 // envelopeSender takes only a line objectFields takes, in UTF-8, and gives
-// from as the string it holds and the identity document as the bytes whose
-// one base64 encoding the line holds. A refusal is invalid_envelope or
-// invalid_identity, with nothing beside it.
+// from as the string it holds, and the identity document, the certificate
+// and its signature as the bytes whose one base64 encoding the line holds,
+// the last two together or neither. A refusal is invalid_envelope,
+// invalid_identity or invalid_signature, with nothing beside it.
 func FuzzEnvelopeSender(f *testing.F) {
 	seeds(f, "envelope/*.json", "json/*.json", "message/*.line")
 	f.Fuzz(func(t *testing.T, line []byte) {
@@ -127,16 +98,17 @@ func FuzzEnvelopeSender(f *testing.F) {
 			}
 		}
 
-		doc, from, err := envelopeSender(line)
+		s, err := envelopeSender(line)
 		if err != nil {
-			if doc != nil || from != "" {
-				t.Fatalf("refused, with %q and %q beside it", doc, from)
+			if s != nil {
+				t.Fatalf("refused, with %+v beside it", s)
 			}
 			if !isRefusal(err, RefusedInvalidEnvelope) && !isRefusal(err, RefusedInvalidIdentity) {
 				t.Fatalf("refused as %v", err)
 			}
 			return
 		}
+		doc, from := s.doc, s.from
 		if ferr != nil || !utf8.Valid(line) {
 			t.Fatalf("took a line objectFields refuses (%v), or one that is not UTF-8", ferr)
 		}
@@ -155,178 +127,115 @@ func FuzzEnvelopeSender(f *testing.F) {
 			return
 		}
 		var b64 string
-		if unmarshalString(raw, &b64) != nil || len(doc) == 0 || base64.StdEncoding.EncodeToString(doc) != b64 {
+		if string(raw) != "null" && (unmarshalString(raw, &b64) != nil || len(doc) == 0 || base64.StdEncoding.EncodeToString(doc) != b64) {
 			t.Fatalf("the document %q is not the bytes whose one encoding the line holds, %s", doc, raw)
 		}
-	})
-}
-
-// ParseIdentity takes a document only in the one form every type shares: it
-// gives back the document's own bytes, the address is their SHA-384, the
-// key is of a type the protocol defines, and the document is that key
-// written again; an Ed25519 key, a security key's included, only as a
-// canonical point not of small order (edwardsKeyFault, which reads it apart
-// from the function's own check); and a security key only for the
-// application SKApplication, its wire key's last field. A refusal gives no
-// identity.
-func FuzzParseIdentity(f *testing.F) {
-	seeds(f, "identity/*.doc", "*/identity.doc")
-	f.Fuzz(func(t *testing.T, doc []byte) {
-		id, err := ParseIdentity(doc)
-		if err != nil {
-			if id != nil {
-				t.Fatal("refused, with an identity beside it")
-			}
-			if !errors.Is(err, ErrIdentityFormat) && !errors.Is(err, ErrIdentityKey) && !errors.Is(err, ErrIdentityType) {
-				t.Fatalf("refused as %v", err)
+		// A certificate and its signature come together, each the bytes
+		// whose one encoding the line holds, or neither does; any other
+		// pair is marked, and neither is read.
+		if (len(s.cert) == 0) != (len(s.certSig) == 0) {
+			t.Fatal("a certificate without its signature, or the other way")
+		}
+		if s.notPair {
+			if len(s.cert) != 0 {
+				t.Fatal("a certificate read from a pair that is not one")
 			}
 			return
 		}
-		key := id.PublicKey()
-		written := "dromas-v1\n" + key.Type() + " " + base64.StdEncoding.EncodeToString(key.Marshal()) + "\n"
-		switch {
-		case !bytes.Equal(id.Document(), doc):
-			t.Fatalf("the document is %q, given %q", id.Document(), doc)
-		case id.Address() != Address(sha512.Sum384(doc)):
-			t.Fatal("the address is not the document's SHA-384")
-		case !slices.Contains(IdentityTypes(), key.Type()):
-			t.Fatalf("took a key of the type %q", key.Type())
-		case written != string(doc):
-			t.Fatalf("the document %q is not its key written again, %q", doc, written)
-		case (key.Type() == ssh.KeyAlgoED25519 || key.Type() == ssh.KeyAlgoSKED25519) && edwardsKeyFault(key) != "":
-			t.Fatalf("took an Ed25519 key that is %s", edwardsKeyFault(key))
-		case securityKey(key.Type()) && !bytes.HasSuffix(key.Marshal(), sshString(SKApplication)):
-			t.Fatalf("took a security key whose application is not %s", SKApplication)
-		}
-		again, err := ParseIdentity(id.Document())
-		if err != nil || again.Address() != id.Address() {
-			t.Fatalf("its own document is refused: %v", err)
-		}
-	})
-}
-
-// Dearmor takes only a signature in its one form, of at most MaxSignature
-// bytes: the blob it gives, armored, is the bytes it took, and the blob
-// written in the one form again is itself. A refusal gives no blob.
-func FuzzDearmor(f *testing.F) {
-	seeds(f, "sig/*.sig", "message/*.sig", "revoke/*.sig", "revoked/*.sig", "*/*.sig", "cert/*.sig")
-	f.Fuzz(func(t *testing.T, armored []byte) {
-		blob, err := Dearmor(armored)
-		if err != nil {
-			if blob != nil {
-				t.Fatal("refused, with a blob beside it")
+		for name, b := range map[string][]byte{"certificate": s.cert, "certificate_signature": s.certSig} {
+			raw, ok := fields[name]
+			if !ok || string(raw) == "null" {
+				if len(b) != 0 {
+					t.Fatalf("%s from a line with none", name)
+				}
+				continue
 			}
-			return
-		}
-		if len(armored) > MaxSignature || !bytes.Equal(Armor(blob), armored) {
-			t.Fatalf("took %d bytes that are not its blob armored", len(armored))
-		}
-		if one, err := oneForm(blob); err != nil || !bytes.Equal(one, blob) {
-			t.Fatalf("took a blob not in the one form: %v", err)
+			var b64 string
+			if unmarshalString(raw, &b64) != nil || base64.StdEncoding.EncodeToString(b) != b64 {
+				t.Fatalf("the %s is not the bytes whose one encoding the line holds", name)
+			}
 		}
 	})
 }
 
-// CheckCertificate takes only a user certificate its identity signed for a
-// working key, under the key id the protocol names, with one principal, the
-// mailbox's address, a serial from 1 to MaxSerial, no critical option, no
-// extension, an empty reserved field and a nonce of 32 bytes, and valid at
-// now, naming no date after LastDate: its signature is the identity
-// key's over the certificate's bytes (signedBytes, read apart from the
-// library's check), and its working key an Ed25519 key that is a canonical
-// point not of small order and not the identity key. A refusal is
-// ErrCertificate or ErrCertificateTime, with no certificate beside it. Each
-// key is tried against each vector identity, at the vectors' clock and at an
-// offset; the seeds hold each vector certificate, and each with its validity
-// moved a second after it was signed, which nothing but the signature
-// refuses.
+// CheckCertificate takes only a statement of the form PROTOCOL.md §7 gives,
+// six lines each ending in LF, that the identity's own key signed, naming the
+// identity's address, a serial from 1 to MaxSerial, two times no further
+// apart than MaxCertificateLifetime with now between them, and a working key
+// of ML-DSA-87 that is not the identity key; the certificate it gives is
+// those values, and the statement written again from them is the statement.
+// A refusal is ErrCertificate, ErrCertificateTime or ErrIdentityType, with no
+// certificate beside it. Each statement is tried against each vector
+// identity, at the vectors' clock and at an offset, with the signature given
+// and with the identity's own deterministic signature over it, which only an
+// identity's vector key can make.
 func FuzzCheckCertificate(f *testing.F) {
 	now := fuzzNow(f)
-	var ids []*Identity
-	docs, _ := filepath.Glob(filepath.Join(vectors, "*", "identity.doc"))
-	for _, d := range docs {
-		ids = append(ids, fuzzIdentity(f, filepath.Base(filepath.Dir(d))))
-	}
-	var files []string
-	for _, p := range []string{"*/work-cert.pub", "cert/*.pub"} {
+	ids := map[string]*Identity{"a": fuzzIdentity(f, "a"), "b": fuzzIdentity(f, "b")}
+	keys := map[string]*mldsa.PrivateKey{"a": vectorKey(f, "a"), "b": vectorKey(f, "b")}
+	for _, p := range []string{"*/work.cert", "cert/*.cert", "prekey/*.cert"} {
 		m, err := filepath.Glob(filepath.Join(vectors, p))
 		if err != nil {
 			f.Fatal(err)
 		}
-		files = append(files, m...)
-	}
-	for _, name := range files {
-		raw, err := os.ReadFile(name) //nolint:gosec // a vector of this repo
-		if err != nil {
-			f.Fatal(err)
-		}
-		key, _, _, _, err := ssh.ParseAuthorizedKey(raw)
-		if err != nil {
-			continue
-		}
-		f.Add(key.Marshal(), int64(0))
-		if cert, ok := key.(*ssh.Certificate); ok {
-			altered := *cert
-			altered.ValidBefore--
-			f.Add(altered.Marshal(), int64(0))
+		for _, name := range m {
+			st, _ := os.ReadFile(name)           //nolint:gosec // a vector of this repo
+			sig, _ := os.ReadFile(name + ".sig") //nolint:gosec // a vector of this repo
+			f.Add(st, sig, int64(0))
 		}
 	}
-	f.Fuzz(func(t *testing.T, wire []byte, offset int64) {
-		key, err := ssh.ParsePublicKey(wire)
-		if err != nil {
-			return
-		}
+	f.Fuzz(func(t *testing.T, statement, sig []byte, offset int64) {
 		at := now.Add(time.Duration(offset%(100*24*3600)) * time.Second)
-		for _, id := range ids {
-			c, err := CheckCertificate(id, key, at)
-			if err != nil {
-				if c != nil {
-					t.Fatal("refused, with a certificate beside it")
+		for m, id := range ids {
+			for _, s := range [][]byte{sig, vectorSignQuiet(keys[m], statement)} {
+				c, err := CheckCertificate(id, statement, s, at)
+				if err != nil {
+					if c != nil {
+						t.Fatal("refused, with a certificate beside it")
+					}
+					if !errors.Is(err, ErrCertificate) && !errors.Is(err, ErrCertificateTime) && !errors.Is(err, ErrIdentityType) {
+						t.Fatalf("refused as %v", err)
+					}
+					continue
 				}
-				if !errors.Is(err, ErrCertificate) && !errors.Is(err, ErrCertificateTime) {
-					t.Fatalf("refused as %v", err)
+				again, err := CertificateStatement(id.Address(), c.Serial(), c.NotBefore(), c.NotAfter(), c.WorkingKey())
+				switch {
+				case err != nil || !bytes.Equal(again, statement):
+					t.Fatalf("the statement %q is not its values written again: %v", statement, err)
+				case Verify(id.PublicKey(), statement, s) != nil:
+					t.Fatal("took a statement its identity did not sign")
+				case c.WorkingKey().Equal(id.PublicKey()):
+					t.Fatal("took a certificate of the identity key itself")
+				case c.Serial() == 0 || c.Serial() > MaxSerial:
+					t.Fatalf("took the serial %d", c.Serial())
+				case c.Lifetime() > MaxCertificateLifetime || at.Before(c.NotBefore()) || !at.Before(c.NotAfter()):
+					t.Fatalf("took a certificate from %v to %v at %v", c.NotBefore(), c.NotAfter(), at)
 				}
-				continue
-			}
-			cert, ok := key.(*ssh.Certificate)
-			unix := uint64(max(at.Unix(), 0))
-			switch {
-			case !ok || cert.CertType != ssh.UserCert || cert.KeyId != CertificateKeyID:
-				t.Fatal("took a key that is no user certificate under the protocol's key id")
-			case cert.Serial == 0 || cert.Serial > MaxSerial || c.Serial() != cert.Serial:
-				t.Fatalf("took the serial %d", cert.Serial)
-			case len(cert.ValidPrincipals) != 1 || cert.ValidPrincipals[0] != id.Address().String():
-				t.Fatalf("took the principals %q for %s", cert.ValidPrincipals, id.Address())
-			case len(cert.CriticalOptions) != 0 || len(cert.Extensions) != 0 || len(cert.Reserved) != 0 || len(cert.Nonce) != 32:
-				t.Fatal("took a certificate out of the one form its makers write")
-			case !inOneForm(cert.Signature):
-				t.Fatal("took a certificate whose signature is not in its one form")
-			case !UserPresent(cert.Signature):
-				t.Fatal("took a certificate whose security key claims no user was present")
-			case !bytes.Equal(cert.SignatureKey.Marshal(), id.PublicKey().Marshal()):
-				t.Fatal("took a certificate another key signed")
-			case id.PublicKey().Verify(signedBytes(cert), cert.Signature) != nil:
-				t.Fatal("took a certificate whose signature is not the identity's over its bytes")
-			case bytes.Equal(cert.Key.Marshal(), id.PublicKey().Marshal()):
-				t.Fatal("took a certificate of the identity key itself")
-			case cert.Key.Type() != ssh.KeyAlgoED25519 && cert.Key.Type() != ssh.KeyAlgoECDSA256:
-				t.Fatalf("took a working key of type %s", cert.Key.Type())
-			case cert.Key.Type() == ssh.KeyAlgoED25519 && edwardsKeyFault(cert.Key) != "":
-				t.Fatalf("took an Ed25519 working key that is %s", edwardsKeyFault(cert.Key))
-			case unix < cert.ValidAfter || unix >= cert.ValidBefore || cert.ValidBefore > uint64(LastDate.Unix()):
-				t.Fatalf("took a certificate from %d to %d at %d", cert.ValidAfter, cert.ValidBefore, unix)
 			}
 		}
 	})
+}
+
+// vectorSignQuiet is key's deterministic signature over m, or nil where it
+// signs nothing: OpenSSL signs no empty input, and nor does this.
+func vectorSignQuiet(key *mldsa.PrivateKey, m []byte) []byte {
+	if len(m) == 0 {
+		return nil
+	}
+	sig, err := key.SignDeterministic(m, &mldsa.Options{})
+	if err != nil {
+		return nil
+	}
+	return sig
 }
 
 // Examine, and OpenSigned with it, refuses with one of the closed set of
 // codes and no message beside it, and always gives Findings. It gives a
 // message only with a signature that verifies over the line as it arrived,
-// by the identity the envelope carries or a working key it certified, for this
-// mailbox at now, from that identity's address to this mailbox. Findings say
-// who signed only when that signature verifies: the identity's own at any
-// time, a certificate's at its own start.
+// the SignatureSize bytes after it, by the identity the envelope carries or
+// under the certificate it carries, from that identity's address to this
+// mailbox. Findings say who signed only when that signature verifies: the
+// identity's own at any time, a certificate's at its own start.
 func FuzzExamine(f *testing.F) {
 	now := fuzzNow(f)
 	me := fuzzIdentity(f, "b").Address()
@@ -344,21 +253,29 @@ func FuzzExamine(f *testing.F) {
 		if found.Signed && found.Identity == nil {
 			t.Fatal("Findings say signed, by no identity")
 		}
+		i := bytes.IndexByte(plaintext, '\n')
+		var line, sig []byte
+		if i >= 0 && len(plaintext)-i-1 >= SignatureSize {
+			line, sig = plaintext[:i+1], plaintext[i+1:i+1+SignatureSize]
+		}
 		if found.Signed {
-			line, sig, _ := splitPlaintext(plaintext)
-			id, perr := ParseIdentity(fuzzSender(line))
+			s := fuzzSender(line)
+			if s == nil {
+				t.Fatal("Findings say signed, and the line carries no sender")
+			}
+			id, perr := ParseIdentity(s.doc)
 			if perr != nil || id.Address() != *found.Identity {
 				t.Fatalf("Findings say signed by %s, which the envelope carries no document of", found.Identity)
 			}
 			at := now
 			if found.Rank != 0 {
 				var berr error
-				if at, berr = CertificateBegan(sig); berr != nil {
-					t.Fatalf("Findings say signed by rank %d, and the signature carries no certificate: %v", found.Rank, berr)
+				if at, berr = CertificateBegan(s.cert); berr != nil {
+					t.Fatalf("Findings say signed by rank %d, and the envelope carries no certificate: %v", found.Rank, berr)
 				}
 			}
-			s, verr := VerifySigned(id, line, sig, MessageNamespace(me), at)
-			if verr != nil || s.Rank() != found.Rank || s.Identity() != found.Began.IsZero() || s.Identity() != found.Ends.IsZero() {
+			v, verr := VerifySigned(id, line, sig, s.cert, s.certSig, at)
+			if verr != nil || v.Rank() != found.Rank || v.Identity() != found.Began.IsZero() || v.Identity() != found.Ends.IsZero() {
 				t.Fatalf("Findings say signed by rank %d, and the signature does not verify as that signer at its start: %v", found.Rank, verr)
 			}
 		}
@@ -369,55 +286,45 @@ func FuzzExamine(f *testing.F) {
 			}
 			return
 		}
-		line, sig, ok := splitPlaintext(plaintext)
+		s := fuzzSender(line)
 		switch {
-		case !ok || !bytes.Equal(m.Line, line) || !bytes.Equal(m.Signature, sig):
+		case line == nil || !bytes.Equal(m.Line, line) || !bytes.Equal(m.Signature, sig):
 			t.Fatal("the message's line or signature is not what arrived")
-		case m.Sender.Address() != m.Envelope.From || m.Envelope.To != me || !bytes.Equal(m.Sender.Document(), fuzzSender(line)):
+		case m.Sender.Address() != m.Envelope.From || m.Envelope.To != me || s == nil || !bytes.Equal(m.Sender.Document(), s.doc):
 			t.Fatalf("a message from %s to %s, signed by %s", m.Envelope.From, m.Envelope.To, m.Sender.Address())
 		case !found.Signed || *found.Identity != m.Sender.Address():
 			t.Fatal("a message whose Findings do not say who signed it")
 		}
-		s, err := VerifySigned(m.Sender, line, sig, MessageNamespace(me), now)
-		if err != nil || s.Rank() != m.Signer.Rank() || s.Identity() != m.Signer.Identity() || found.Rank != m.Signer.Rank() {
+		v, err := VerifySigned(m.Sender, line, sig, s.cert, s.certSig, now)
+		if err != nil || v.Rank() != m.Signer.Rank() || v.Identity() != m.Signer.Identity() || found.Rank != m.Signer.Rank() {
 			t.Fatalf("a message whose signature does not verify as its signer: %v", err)
-		}
-		if c := m.Signer.Certificate(); c != nil {
-			if cert, err := CheckCertificate(m.Sender, c.PublicKey(), now); err != nil || cert.Serial() != c.Serial() {
-				t.Fatalf("a message under a certificate that does not hold now: %v", err)
-			}
 		}
 	})
 }
 
-// fuzzSender is the identity document an envelope's line carries, read as
+// fuzzSender is what an envelope's line says of who signed it, read as
 // envelopeSender reads it, or nil.
-func fuzzSender(line []byte) []byte {
-	doc, _, err := envelopeSender(line)
+func fuzzSender(line []byte) *sender {
+	s, err := envelopeSender(line)
 	if err != nil {
 		return nil
 	}
-	return doc
+	return s
 }
 
 // VerifyRevocation and VerifyRevokedCertificates, given an address, a
 // document, a statement and a signature: each gives a result only for a
-// document that is an identity of that address, its SHA-256, whose own key
-// signed, in that revocation's namespace, its fixed statement or a
-// revocation of certificates in its exact form naming that address; and a
-// refusal is ErrRevocation, ErrRevokedCertificates or ErrIdentityType, with
-// nothing beside it. An address of any length but 32 bytes is the
-// document's SHA-256. The seeds hold, beside the vectors, A's revocation and
-// revocation of certificates of B's address, signed by A's identity in B's
-// namespaces: all is right in them but the document's hash.
-// ParseRevokedCertificates takes a statement only in its exact form, which
-// it writes back as it was.
+// document that is an identity of that address, its SHA-384, whose own key
+// signed its fixed statement or a revocation of certificates in its exact
+// form naming that address; and a refusal is ErrRevocation,
+// ErrRevokedCertificates or ErrIdentityType, with nothing beside it. An
+// address of any length but 48 bytes is the document's SHA-384. The seeds
+// hold, beside the vectors, A's revocation and revocation of certificates of
+// B's address, signed by A's identity: all is right in them but the
+// document's hash. ParseRevokedCertificates takes a statement only in its
+// exact form, which it writes back as it was.
 func FuzzRevocationVerifiers(f *testing.F) {
-	var docs [][]byte // each mailbox's that revokes itself
-	revoking, _ := filepath.Glob(filepath.Join(vectors, "*", "revoke.sig"))
-	for _, r := range revoking {
-		docs = append(docs, read(f, filepath.Base(filepath.Dir(r))+"/identity.doc"))
-	}
+	docs := [][]byte{read(f, "a/identity.doc"), read(f, "b/identity.doc")}
 	for _, doc := range docs {
 		own := Address(sha512.Sum384(doc))
 		for _, p := range []string{"revoke/*.sig", "*/revoke.sig"} {
@@ -434,22 +341,14 @@ func FuzzRevocationVerifiers(f *testing.F) {
 			f.Add(own[:], doc, st, sig)
 		}
 	}
-	signerA, _ := vectorKey(f, "a")
+	signerA := vectorKey(f, "a")
 	b := Address(sha512.Sum384(read(f, "b/identity.doc")))
 	certsOfB, err := NewRevokedCertificates(b, 4)
 	if err != nil {
 		f.Fatal(err)
 	}
-	for _, c := range []struct{ statement []byte }{{RevocationStatement(b)}, {certsOfB.Statement()}} {
-		ns := RevokeNamespace(b)
-		if bytes.HasPrefix(c.statement, []byte(RevokedCertsTag)) {
-			ns = RevokedCertsNamespace(b)
-		}
-		sig, err := Sign(signerA, c.statement, ns)
-		if err != nil {
-			f.Fatal(err)
-		}
-		f.Add(b[:], read(f, "a/identity.doc"), c.statement, sig)
+	for _, statement := range [][]byte{RevocationStatement(b), certsOfB.Statement()} {
+		f.Add(b[:], read(f, "a/identity.doc"), statement, vectorSignQuiet(signerA, statement))
 	}
 	f.Fuzz(func(t *testing.T, addr, doc, statement, sig []byte) {
 		a := Address(sha512.Sum384(doc))
@@ -465,10 +364,8 @@ func FuzzRevocationVerifiers(f *testing.F) {
 			t.Fatal("a revocation refused, with an identity beside it")
 		case err != nil && !errors.Is(err, ErrRevocation) && !errors.Is(err, ErrIdentityType):
 			t.Fatalf("a revocation refused as %v", err)
-		case err == nil && (id.Address() != a || Verify(id, RevocationStatement(a), sig, RevokeNamespace(a)) != nil):
+		case err == nil && (id.Address() != a || Verify(id.PublicKey(), RevocationStatement(a), sig) != nil):
 			t.Fatal("a revocation taken that its identity did not sign")
-		case err == nil && isCertificate(sig):
-			t.Fatal("a revocation taken that a working key signed")
 		}
 
 		r, err := VerifyRevokedCertificates(a, doc, statement, sig)
@@ -479,11 +376,11 @@ func FuzzRevocationVerifiers(f *testing.F) {
 			t.Fatal("a revocation of certificates refused, with one beside it")
 		case err != nil && !errors.Is(err, ErrRevokedCertificates) && !errors.Is(err, ErrIdentityType):
 			t.Fatalf("a revocation of certificates refused as %v", err)
-		case err == nil && (r.Address != a || !bytes.Equal(r.Statement(), statement) || isCertificate(sig)):
+		case err == nil && (r.Address != a || !bytes.Equal(r.Statement(), statement)):
 			t.Fatalf("a revocation of certificates taken through %d of %s, from %q", r.Through, r.Address, statement)
 		case err == nil:
 			id, perr := ParseIdentity(doc)
-			if perr != nil || Verify(id, statement, sig, RevokedCertsNamespace(a)) != nil {
+			if perr != nil || Verify(id.PublicKey(), statement, sig) != nil {
 				t.Fatal("a revocation of certificates taken that its identity did not sign")
 			}
 		}
@@ -498,73 +395,6 @@ func FuzzRevocationVerifiers(f *testing.F) {
 			t.Fatalf("the statement %q reads as through %d", statement, p.Through)
 		}
 	})
-}
-
-// edwardsKeyFault says what an Ed25519 key is that a protocol key may not
-// be, read apart from ParseIdentity's own check: not a point, a point not in
-// its canonical encoding, or one of small order, which 8 times itself, by a
-// scalar multiplication rather than doublings, makes the identity. It is ""
-// for a key that is none of these.
-func edwardsKeyFault(key ssh.PublicKey) string {
-	crypto, ok := key.(ssh.CryptoPublicKey)
-	if !ok {
-		return "no key"
-	}
-	raw, ok := crypto.CryptoPublicKey().(ed25519.PublicKey)
-	if !ok {
-		return "no Ed25519 key"
-	}
-	p, err := new(edwards25519.Point).SetBytes(raw)
-	if err != nil {
-		return "no point"
-	}
-	if !bytes.Equal(p.Bytes(), raw) {
-		return "not canonically encoded"
-	}
-	var b [32]byte
-	b[0] = 8
-	eight, err := edwards25519.NewScalar().SetCanonicalBytes(b[:])
-	if err != nil {
-		panic(err)
-	}
-	if new(edwards25519.Point).ScalarMult(eight, p).Equal(edwards25519.NewIdentityPoint()) == 1 {
-		return "of small order"
-	}
-	return ""
-}
-
-// signedBytes is what a certificate's signature is over: the certificate
-// written without its signature, as the format lays it out
-// (draft-ietf-sshm-cert-03 §2.1), read apart from the library's check.
-func signedBytes(cert *ssh.Certificate) []byte {
-	c := *cert
-	c.Signature = nil
-	out := c.Marshal()
-	return out[:len(out)-4] // the signature's length, of none
-}
-
-// isCertificate reports whether a signature's key is a certificate, as a
-// working key's is.
-func isCertificate(sig []byte) bool {
-	blob, err := Dearmor(sig)
-	if err != nil {
-		return false
-	}
-	var s struct {
-		Version   uint32
-		PublicKey []byte
-		Rest      []byte `ssh:"rest"`
-	}
-	rest, ok := bytes.CutPrefix(blob, []byte("SSHSIG"))
-	if !ok || ssh.Unmarshal(rest, &s) != nil {
-		return false
-	}
-	key, err := ssh.ParsePublicKey(s.PublicKey)
-	if err != nil {
-		return false
-	}
-	_, ok = key.(*ssh.Certificate)
-	return ok
 }
 
 // Unmarshal takes only a JSON text that keeps PROTOCOL.md §3.3's rules, read
@@ -707,10 +537,4 @@ func independentlyRead(data []byte) string {
 		return "empty"
 	}
 	return ""
-}
-
-// inOneForm reports whether an SSH signature is in its one form.
-func inOneForm(s *ssh.Signature) bool {
-	one, ok := oneSignature(s)
-	return ok && bytes.Equal(ssh.Marshal(one), ssh.Marshal(s))
 }

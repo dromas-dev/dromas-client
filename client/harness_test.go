@@ -2,6 +2,7 @@ package client_test
 
 import (
 	"context"
+	"crypto/mldsa"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -18,7 +19,6 @@ import (
 	"github.com/dromas-dev/dromas-client/internal/fakeserver"
 	"github.com/dromas-dev/dromas-client/internal/forge"
 	"github.com/dromas-dev/dromas-client/protocol"
-	"golang.org/x/crypto/ssh"
 )
 
 // The client's tests run real mailboxes against internal/fakeserver, an honest
@@ -212,8 +212,8 @@ func prekeyFile(b *client.Mailbox, n uint64, ext string) string {
 	return filepath.Join(b.Dir(), "keys", "prekeys", strconv.FormatUint(n, 10)+ext)
 }
 
-// workFile names a mailbox's file for working key n: ext is "", ".pub" or
-// "-cert.pub".
+// workFile names a mailbox's file for working key n: ext is "", ".pub",
+// ".cert" or ".cert.sig".
 func workFile(b *client.Mailbox, n uint64, ext string) string {
 	return filepath.Join(b.Dir(), "keys", "work", strconv.FormatUint(n, 10)+ext)
 }
@@ -221,7 +221,7 @@ func workFile(b *client.Mailbox, n uint64, ext string) string {
 // worker loads the signer a mailbox has in use from the mailbox's state
 // directory: what the mailbox signs its messages and its passes with, its
 // identity, or its working key under its certificate.
-func worker(t *testing.T, b *client.Mailbox) ssh.Signer {
+func worker(t *testing.T, b *client.Mailbox) forge.Signer {
 	t.Helper()
 	if _, err := os.Stat(workFile(b, numberOf(t, b), "")); errors.Is(err, fs.ErrNotExist) {
 		return identityKey(t, b)
@@ -229,41 +229,58 @@ func worker(t *testing.T, b *client.Mailbox) ssh.Signer {
 	return workerAt(t, b, numberOf(t, b))
 }
 
-// rankOf is the rank a signer signs at: a certificate's serial, and 0 for a
-// bare key.
-func rankOf(by ssh.Signer) uint64 {
-	if cert, ok := by.PublicKey().(*ssh.Certificate); ok {
-		return cert.Serial
+// keyFile reads the key file at path.
+func keyFile(t *testing.T, path string) *mldsa.PrivateKey {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return 0
+	k, err := protocol.ParseKey(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+// identityKey is a mailbox's identity key, read from its key file.
+func identityKey(t *testing.T, b *client.Mailbox) forge.Signer {
+	t.Helper()
+	return forge.Signer{Key: keyFile(t, filepath.Join(b.Dir(), "identity"))}
+}
+
+// identityOf is a mailbox's identity, read from its identity document.
+func identityOf(t *testing.T, b *client.Mailbox) *protocol.Identity {
+	t.Helper()
+	doc, err := os.ReadFile(filepath.Join(b.Dir(), "identity.doc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := protocol.ParseIdentity(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 // workerAt loads the working key a mailbox made at a serial, under its
-// certificate.
-func workerAt(t *testing.T, b *client.Mailbox, serial uint64) ssh.Signer {
+// certificate, checked by every rule but its dates.
+func workerAt(t *testing.T, b *client.Mailbox, serial uint64) forge.Signer {
 	t.Helper()
 	stem := workFile(b, serial, "")
-	k, err := os.ReadFile(stem)
+	statement, err := os.ReadFile(stem + ".cert")
 	if err != nil {
 		t.Fatal(err)
 	}
-	work, err := ssh.ParsePrivateKey(k)
+	sig, err := os.ReadFile(stem + ".cert.sig")
 	if err != nil {
 		t.Fatal(err)
 	}
-	line, err := os.ReadFile(stem + "-cert.pub")
+	cert, err := protocol.CheckCertificateRecord(identityOf(t, b), statement, sig)
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, _, _, _, err := ssh.ParseAuthorizedKey(line)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := ssh.NewCertSigner(key.(*ssh.Certificate), work)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s
+	return forge.Signer{Key: keyFile(t, stem), Cert: cert}
 }
 
 // line is an envelope's line as a sender writes it: from the mailbox whose
@@ -334,4 +351,20 @@ func keptThrough(t *testing.T, b *client.Mailbox) uint64 {
 		t.Fatal(err)
 	}
 	return c.Through
+}
+
+// passCert is the certificate a pass of mailbox a at e's server is held to,
+// where its rank names one: the one the server serves for a, checked by
+// every rule but its dates. A pass at rank 0 needs none.
+func passCert(t *testing.T, e *env, a *client.Mailbox, p *protocol.Pass) *protocol.Certificate {
+	t.Helper()
+	if p.Rank == 0 {
+		return nil
+	}
+	st, sig := e.srv.CurrentCertificate(a.Address())
+	c, err := protocol.CheckCertificateRecord(a.Identity(), st, sig)
+	if err != nil {
+		t.Fatalf("the certificate the server keeps: %v", err)
+	}
+	return c
 }

@@ -319,25 +319,14 @@ When `state` is lost, its replay set and every revocation that the mailbox kept,
 
 ## Protect the identity key
 
-An identity is an Ed25519 key. To make a P-256 identity instead, run `dromas init --identity-type ecdsa-sha2-nistp256`. Every client verifies four types: these two, and the security-key types `sk-ssh-ed25519@openssh.com` and `sk-ecdsa-sha2-nistp256@openssh.com` (`PROTOCOL.md` §4.1). `dromas` makes no security key. A mailbox whose identity is a security key, enrolled for the application `ssh:` and held by an ssh-agent, signs through that agent, with a touch for each signature that the identity makes. A key enrolled with `ssh-keygen -O no-touch-required` can't be an identity, because its signatures don't claim that a user was present.
+An identity is an ML-DSA-87 key (FIPS 204), the one key type that every client verifies (`PROTOCOL.md` §4.1). Its key file holds the key's seed alone, as a PKCS #8 file that OpenSSL reads and writes, readable by you alone. `dromas` derives the public key from the seed each time it reads the file, and refuses a key file whose key isn't the identity's.
 
-By default, the identity's key file has no passphrase. To add one, run `ssh-keygen -p -f <identity-file>`, without `-m PEM`, so that the file stays in the OpenSSH format. A command then needs the key to be unlocked in one of these ways:
+A mailbox whose identity signs reads the key file as it is, because the mailbox signs every pass, renewal, and message unattended. To keep the identity away from the mailbox, move the mailbox to certificates with `dromas init --offline` or `dromas cert switch`. Then the identity's key is needed only to certify a new working key and to revoke, and you can protect it in one of these ways:
 
-- **The mailbox's own ssh-agent.** `dromas agent start` runs stock `ssh-agent` in the foreground, until you stop it, at the socket that [`agent`](configuration.md#agent) names. This agent is separate from your shell's agent, which ssh forwards. `dromas agent add` then loads the key with stock `ssh-add`. Each command prints the command that it runs.
-- **An askpass program.** [`askpass`](configuration.md#askpass) names a program that prints the passphrase, as `SSH_ASKPASS` does for ssh.
-- **A terminal prompt.** When stdin is a terminal and [`no-prompt`](configuration.md#no-prompt) isn't set, `dromas` asks for the passphrase.
+- **Keep it on another machine.** See [Keep the identity on another machine](#keep-the-identity-on-another-machine).
+- **Wrap it with a passphrase.** Run `age -p -o identity.age identity`, check that `age -d identity.age` gives the key file back, and then put `identity.age` in place of `identity`. A command that needs the key asks for the passphrase at the terminal when stdin is a terminal and [`no-prompt`](configuration.md#no-prompt) isn't set. Otherwise it fails with `identity_locked`. A command keeps the key until its process ends, so `recv --wait` asks only once.
 
-A command that signs with the identity uses the agent if the agent lists the key. Otherwise, it uses the key file:
-
-- If the agent lists the key, the agent signs. If the agent refuses, or doesn't answer within 2 minutes, the command fails with `identity_locked` and doesn't try the key file.
-- For a key file with a passphrase, the command runs the `askpass` program if one is set, and otherwise prompts at the terminal. If neither is available, the command fails with `identity_locked`.
-- A command keeps a key that it unlocked until its process ends, so `recv --wait` asks only once.
-
-Without an `askpass` program, the mailbox stays locked after a reboot until you load the key into the agent again or run a command at a terminal.
-
-If the key file has a passphrase, `dromas agent add` has `ssh-add` ask for it in the same ways. `ssh-add` runs the `askpass` program at most 3 times in total, and `agent add` fails with `identity_locked` if no passphrase from the program unlocks the key file.
-
-While the key is locked, a mailbox whose identity signs doesn't send or receive. A mailbox under a certificate keeps receiving and renewing under its current certificate until that certificate expires or is revoked. It keeps sending until `certificate_signs_messages_until`, which `dromas status` shows. Unlock the key before then, or [keep the identity on another machine](#keep-the-identity-on-another-machine).
+A mailbox whose identity signs refuses a wrapped key file. While the key is locked or elsewhere, a mailbox under a certificate keeps receiving and renewing under its current certificate until that certificate expires or is revoked. It keeps sending until `certificate_signs_messages_until`, which `dromas status` shows. Give it the next certificate before then.
 
 ## Mailbox files
 
@@ -398,9 +387,9 @@ If someone steals the working key (`work/`) but not the identity, run `dromas ce
 
 ## Keep the identity on another machine
 
-A mailbox under a certificate needs its identity's key only to certify each new working key. You can keep the key on another machine, called the identity's holder, so that a copy of the mailbox contains no identity. The mailbox then renews under its current certificate, and the holder certifies each next working key with stock `ssh-keygen` (`PROTOCOL.md` §12.7).
+A mailbox under a certificate needs its identity's key only to certify each new working key. You can keep the key on another machine, called the identity's holder, so that a copy of the mailbox contains no identity. The mailbox then renews under its current certificate, and the holder certifies each next working key with stock `openssl`, OpenSSL 3.5 or later (`PROTOCOL.md` §12.7).
 
-The files that you move between the two machines are public: `identity.doc`, `request.pub`, `request-cert.pub`, and a revocation of certificates. Copy them by any means you trust. The identity key file is secret, and so is the revocation record that you make in step 2 of [Move the identity](#move-the-identity).
+The files that you move between the two machines are public: `identity.doc`, `request.cert`, `request.cert.sig`, and a revocation of certificates. Copy them by any means you trust. The identity key file is secret, and so is the revocation record that you make in step 2 of [Move the identity](#move-the-identity).
 
 ### Move the identity
 
@@ -412,15 +401,14 @@ The files that you move between the two machines are public: `identity.doc`, `re
 
 The mailbox signs messages under its certificate until `certificate_signs_messages_until`, which `dromas status` shows, and renews under the certificate until it expires or is revoked. Install the next certificate before `certificate_signs_messages_until`.
 
-1. On the mailbox, run `dromas cert request`. Its `certificate_request` line contains the new working key, as `working_key`, and the command that certifies the key, as `command`. See [Output format](output.md).
-2. On the holder, save `working_key` as `request.pub` in the directory of the identity key file, and run `command` there. `command` calls the key file `identity`. If the file has a different name, use that name instead. For an identity in the holder's ssh-agent, put `-U` before `-s`, and give the identity's public key file instead of `identity`. `ssh-keygen` writes `request-cert.pub`.
-3. On the mailbox, run `dromas cert install request-cert.pub`. The mailbox checks the certificate and renews under it.
+1. On the mailbox, run `dromas cert request`. Its `certificate_request` line contains the statement of the certificate for the new working key, in base64, as `certificate`, and the command that signs it, as `command`. See [Output format](output.md). The mailbox keeps the same statement in `work/request.cert`.
+2. On the holder, save the statement as `request.cert` in the directory of the identity key file, decoded from base64, and run `command` there. `command` calls the key file `identity`. If the file has a different name, use that name instead. `openssl` writes the signature to `request.cert.sig`.
+3. On the mailbox, run `dromas cert install request.cert.sig`. The mailbox checks the certificate and renews under it.
 
-`command` makes a certificate with the lifetime that [`certificate-lifetime`](configuration.md#certificate-lifetime) sets, which is never longer than the server accepts, and backdates its start by an hour, so that `cert install` accepts it immediately. A later request replaces the earlier one. `cert install` rejects a certificate in these cases:
+The statement gives the certificate the lifetime that [`certificate-lifetime`](configuration.md#certificate-lifetime) sets, which is never longer than the server accepts, and backdates its start by an hour, so that `cert install` accepts it immediately. A later request replaces the earlier one. `cert install` rejects a signature in these cases:
 
-- It's for another request.
-- Its serial is below the request's `lowest_serial`.
-- Its start is less than an hour before the mailbox's clock.
+- It isn't the identity's signature over the statement of the last request.
+- The certificate has ended, or hasn't begun by the mailbox's clock.
 - It's for a request made before the identity revoked certificates, wherever the revocation was published.
 
 ### If the working key is stolen
@@ -430,7 +418,7 @@ The mailbox signs messages under its certificate until `certificate_signs_messag
    ```sh
    A=<address>; SERIAL=<serial>
    printf 'dromas-revoke-certs-v1\n%s\n%s\n' "$A" "$SERIAL" > statement
-   ssh-keygen -q -Y sign -n "dromas-revoke-certs-v1:$A" -f identity < statement > statement.sig
+   openssl pkeyutl -sign -rawin -inkey identity -in statement -out statement.sig
    printf '{"type":"revocation_record","identity":"%s","revoked_certificates":"%s","revoked_certificates_signature":"%s"}\n' "$(openssl base64 -A < identity.doc)" "$(openssl base64 -A < statement)" "$(openssl base64 -A < statement.sig)" > record
    ```
 

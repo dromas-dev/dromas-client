@@ -21,61 +21,6 @@ import (
 	"github.com/dromas-dev/dromas-client/protocol"
 )
 
-// goneKeys names the files of keys that are no longer there.
-func goneKeys(keys []string) []string {
-	var g []string
-	for _, k := range keys {
-		if _, err := os.Stat(k); err != nil {
-			g = append(g, filepath.Base(k))
-		}
-	}
-	return g
-}
-
-// The script's side: dr_renew prunes by dr_now read after the server took
-// the renewal. Here the clock jumps 70 days once the PUT …/prekey is
-// answered. Keys are deleted by the reading the server took (PROTOCOL.md
-// §12.4; #200, #209): the two messages waiting for the retired key are read once
-// the clock is right.
-func TestScriptAClockThatJumpsDuringARenewalDeletesNoKey(t *testing.T) {
-	t.Parallel()
-	need(t, append(scriptTools, "curl")...)
-	ctx := context.Background()
-	srv := fakeserver.New(t, time.Now)
-	dir := t.TempDir()
-	env := []string{"DR_HOME=" + dir, "DR_SERVER_URL=" + srv.URL}
-	if out, err := bash(t, env, "dr_init"); err != nil {
-		t.Fatalf("init: %q, %v", out, err)
-	}
-	b, err := protocol.ParseAddress(strings.TrimSpace(string(mustRead(t, filepath.Join(dir, "address")))))
-	if err != nil {
-		t.Fatal(err)
-	}
-	g, err := client.Init(ctx, t.TempDir(), client.Options{Base: srv.URL})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, m := range []string{"first, sealed to the prekey about to retire", "second, sealed to it too"} {
-		if _, err := g.Send(ctx, b, m); err != nil {
-			t.Fatal(err)
-		}
-	}
-	time.Sleep(1100 * time.Millisecond)
-	keys, _ := filepath.Glob(filepath.Join(dir, "prekeys", "*.agekey"))
-	jump := `dr_now(){ if [ -e "$DR/.jumped" ]; then echo $(($(date -u +%s) + 70*86400)); else date -u +%s; fi; }
-eval "orig_$(declare -f dr_api)"
-dr_api(){ orig_ig_api "$@"; local rc=$?; case "$1 $2" in "PUT /v1/"*/prekey) : > "$DR/.jumped" ;; esac; return $rc; }
-`
-	out, err := bash(t, env, jump+"dr_rekey")
-	t.Logf("the renewal, the clock jumping once it was taken: %q, %v; of %d prekeys, gone: %v", out, err, len(keys), goneKeys(keys))
-	_ = os.Remove(filepath.Join(dir, ".jumped"))
-	out, err = bash(t, env, "dr_recv")
-	t.Logf("recv once the clock is right: %q, %v", out, err)
-	if len(goneKeys(keys)) != 0 || strings.Count(out, `"type":"refused"`) != 0 {
-		t.Errorf("a clock that jumped after the server took the renewal deleted %v, and the messages waiting for it are refused", goneKeys(keys))
-	}
-}
-
 // shifted is a clock the fake server, a Go mailbox and the script share, set
 // apart from the machine's by off; the script reads it through dr_now.
 type shifted struct{ off atomic.Int64 }

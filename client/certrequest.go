@@ -4,30 +4,30 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/dromas-dev/dromas-client/protocol"
-	"golang.org/x/crypto/ssh"
 )
 
 // A mailbox whose identity is kept elsewhere signs under certificates that
 // its identity holder makes (PROTOCOL.md §12.7). The mailbox makes each
 // working key, and the holder certifies only the working key's public half,
-// with ssh-keygen -s: RequestCertificate makes a NEW working key, kept as
+// by signing the certificate's statement with stock OpenSSL:
+// RequestCertificate makes a NEW working key and the statement of its
+// certificate, kept as
 //
-//	work/request        the working key, OpenSSH format
-//	work/request.pub    its public key
+//	work/request        the working key: its seed alone, PKCS #8 PEM
+//	work/request.pub    its public key, as openssl pkey -pubout writes it
+//	work/request.cert   the statement the holder signs (PROTOCOL.md §7)
 //
 // with the request's lowest serial in the mailbox's state, and says what the
-// holder certifies; InstallCertificate checks the certificate the holder gives
-// back by every rule of §12.7 step 3, keeps it as work/<serial>, and renews
-// under it. Between certificates, the mailbox renews under the one in use
-// (heldWorker).
+// holder signs; InstallCertificate checks the signature the holder gives back
+// by every rule of §12.7 step 3, keeps the certificate as work/<serial>, and
+// renews under it. Between certificates, the mailbox renews under the one in
+// use (heldWorker).
 
 // keyCertificateRequest is the record, in the mailbox's own bucket, of the
 // certificate request the mailbox made last.
@@ -44,38 +44,46 @@ type certificateRequest struct {
 // A CertificateRequest is what a mailbox asks its identity holder to certify
 // (PROTOCOL.md §12.7 step 1).
 type CertificateRequest struct {
-	// Address is the mailbox's address, the certificate's one principal.
+	// Address is the mailbox's address, the certificate's principal.
 	Address protocol.Address `json:"address"`
-	// WorkingKey is the public half of the request's new working key, as
-	// ssh-keygen writes a .pub file: the key the certificate certifies.
-	WorkingKey string `json:"working_key"`
+	// Certificate is the statement of the certificate the request asks for, as
+	// work/request.cert keeps it: what the identity holder signs, for the
+	// request's new working key, at the request's serial, running from an hour
+	// before the request for the longest the request may.
+	Certificate protocol.Bytes `json:"certificate"`
 	// LowestSerial is the lowest certificate serial the mailbox accepts: one
 	// above the highest certificate serial it knows of for itself
-	// (PROTOCOL.md §5.2).
+	// (PROTOCOL.md §7). The statement's serial is this machine's clock, or the
+	// lowest serial where that is higher.
 	LowestSerial uint64 `json:"lowest_serial"`
 	// Lifetime is the longest the certificate may run, valid before less
 	// valid after, in seconds: the least of the protocol's maximum, the
-	// server's and the owner's certificate lifetime.
+	// server's and the owner's certificate lifetime. The statement runs that
+	// long.
 	Lifetime int64 `json:"max_certificate_lifetime_seconds"`
-	// Command is the ssh-keygen command that makes the certificate, run where
-	// the identity is, with the working key saved as request.pub and the
-	// identity key file named identity: it writes request-cert.pub. Its serial
-	// is this machine's clock, or the lowest serial where that is higher.
+	// Command is the openssl command that signs the statement, run where the
+	// identity is, with the statement saved as request.cert and the identity
+	// key file named identity: it writes request.cert.sig.
 	Command string `json:"command"`
 }
 
+// requestStem is where a certificate request's files are, without their
+// extensions.
+func (b *Mailbox) requestStem() string { return b.path("work", "request") }
+
 // RequestCertificate makes a NEW working key for the mailbox's identity
-// holder to certify, and returns the request: what [Mailbox.InstallCertificate]
-// then takes. Each request makes a new working key, and replaces the one
-// before. It is for a mailbox under certificates: one whose identity signs
-// is refused, since it moves to certificates only through dromas cert switch,
-// with its identity.
+// holder to certify, and the statement of its certificate, and returns the
+// request: what [Mailbox.InstallCertificate] then takes the signature of.
+// Each request makes a new working key, and replaces the one before. It is
+// for a mailbox under certificates: one whose identity signs is refused,
+// since it moves to certificates only through dromas cert switch, with its
+// identity.
 //
 // It reads the mailbox at its server first, keeping what verifies of its own
 // revocations, so the lowest serial is above every certificate serial the
 // mailbox knows of: the one it signs under, the one its server serves, every
 // certificate it holds, and the highest its identity has revoked (PROTOCOL.md
-// §5.2). A read it cannot use stops nothing: the serial is above what the
+// §7). A read it cannot use stops nothing: the serial is above what the
 // mailbox knows.
 func (b *Mailbox) RequestCertificate(ctx context.Context) (*CertificateRequest, error) {
 	return locked(ctx, b, func() (*CertificateRequest, error) {
@@ -97,15 +105,20 @@ func (b *Mailbox) RequestCertificate(ctx context.Context) (*CertificateRequest, 
 		if err := noneAbove(highest); err != nil {
 			return nil, err
 		}
-		priv, err := newKey(workingKeyType)
+		priv, err := newKey()
 		if err != nil {
 			return nil, err
 		}
-		block, err := ssh.MarshalPrivateKey(priv, "")
+		file, err := protocol.MarshalKey(priv)
 		if err != nil {
 			return nil, err
 		}
-		pub, err := ssh.NewPublicKey(priv.Public())
+		pub, err := protocol.MarshalPublicKey(priv.PublicKey())
+		if err != nil {
+			return nil, err
+		}
+		serial := protocol.SerialAt(b.now(), highest)
+		statement, err := protocol.NewCertificateStatement(b.id.Address(), priv.PublicKey(), serial, b.now(), life)
 		if err != nil {
 			return nil, err
 		}
@@ -115,12 +128,14 @@ func (b *Mailbox) RequestCertificate(ctx context.Context) (*CertificateRequest, 
 		if err := makeDir(b.path("work")); err != nil {
 			return nil, err
 		}
-		stem := b.path("work", "request")
-		if err := writeKey(stem, pem.EncodeToMemory(block)); err != nil {
+		stem := b.requestStem()
+		if err := writeKey(stem, file); err != nil {
 			return nil, err
 		}
-		line := ssh.MarshalAuthorizedKey(pub)
-		if err := writeFile(stem+".pub", line); err != nil {
+		if err := writeFile(stem+".pub", pub); err != nil {
+			return nil, err
+		}
+		if err := writeFile(stem+".cert", statement); err != nil {
 			return nil, err
 		}
 		step("request key made")
@@ -132,13 +147,12 @@ func (b *Mailbox) RequestCertificate(ctx context.Context) (*CertificateRequest, 
 			return nil, err
 		}
 		step("request recorded")
-		serial := protocol.SerialAt(b.now(), highest)
 		return &CertificateRequest{
 			Address:      b.id.Address(),
-			WorkingKey:   strings.TrimSpace(string(line)),
+			Certificate:  statement,
 			LowestSerial: highest + 1,
 			Lifetime:     int64(life / time.Second),
-			Command:      fmt.Sprintf("ssh-keygen -s identity -I %s -n %s -z %d -V -1h:+%ds -O clear request.pub", protocol.CertificateKeyID, b.id.Address(), serial, int64((life-protocol.MaxSkew)/time.Second)),
+			Command:      "openssl pkeyutl -sign -rawin -inkey identity -in request.cert -out request.cert.sig",
 		}, nil
 	})
 }
@@ -191,19 +205,20 @@ func (b *Mailbox) highestCertificate(st *ownRead) (highest, revoked uint64, err 
 	return max(highest, revoked), revoked, nil
 }
 
-// InstallCertificate takes the certificate the mailbox's identity holder made
-// for its request, line as ssh-keygen writes a -cert.pub file, and renews
-// under it, as the mailbox's owner asking (PROTOCOL.md §12.4). It reads the
-// mailbox at its server first, keeping what verifies of its own revocations,
-// and then checks the certificate by every rule of §12.7 step 3 before
-// anything is kept: every rule of §5.2 at this machine's clock, a serial no
-// lower than the request's lowest, and the request's working key. It is refused,
-// too, where it began less than an hour before the clock (§12.4), and where
-// the identity has revoked certificates above what the request knew of, kept
-// at this mailbox or taken by its server from anywhere: the request's working
-// key may have been in the mailbox then, so it may be stolen with the rest
-// (§12.7, the remedy's step 2), and a new request is made. A revocation of
-// this certificate is among those, since the request's lowest serial is above
+// InstallCertificate takes the identity's signature over the statement of the
+// certificate request the mailbox made last, sig, as openssl pkeyutl -sign
+// writes it, and renews under the certificate they make, as the mailbox's
+// owner asking (PROTOCOL.md §12.4). It reads the mailbox at its server first,
+// keeping what verifies of its own revocations, and then checks the
+// certificate by every rule of §12.7 step 3 before anything is kept: every
+// rule of §7 at this machine's clock, a serial no lower than the request's
+// lowest, and the request's working key. It is refused, too, where it began
+// less than an hour before the clock (§12.4), and where the identity has
+// revoked certificates above what the request knew of, kept at this mailbox
+// or taken by its server from anywhere: the request's working key may have
+// been in the mailbox then, so it may be stolen with the rest (§12.7, the
+// remedy's step 2), and a new request is made. A revocation of this
+// certificate is among those, since the request's lowest serial is above
 // every revocation the mailbox kept when it made it. A request made while the
 // mailbox's read of itself went unanswered knew only what the mailbox kept,
 // so a revocation its server held then refuses the certificate too: the cost
@@ -214,7 +229,7 @@ func (b *Mailbox) highestCertificate(st *ownRead) (highest, revoked uint64, err 
 // work/<serial> first, and the request goes once the renewal is taken: run
 // again, it does the same. Until then, recv renews under the certificate in
 // use (heldWorker).
-func (b *Mailbox) InstallCertificate(ctx context.Context, line []byte) (*protocol.Prekey, error) {
+func (b *Mailbox) InstallCertificate(ctx context.Context, sig []byte) (*protocol.Prekey, error) {
 	return locked(ctx, b, func() (*protocol.Prekey, error) {
 		if err := b.keysMatch(); err != nil {
 			return nil, err
@@ -231,28 +246,29 @@ func (b *Mailbox) InstallCertificate(ctx context.Context, line []byte) (*protoco
 		if err != nil {
 			return nil, fmt.Errorf("the certificate is not checked or kept, since this mailbox could not read itself at its server: dromas cert install runs again with the same file once it can: %w", err)
 		}
-		cert, err := b.checkInstalled(line)
+		cert, err := b.checkInstalled(sig)
 		if err != nil {
 			return nil, err
 		}
-		stem, n := b.path("work", "request"), cert.Serial()
-		pemBytes, err := os.ReadFile(stem) //nolint:gosec // a path inside the mailbox's own directory
+		stem := b.requestStem()
+		file, err := os.ReadFile(stem) //nolint:gosec // a path inside the mailbox's own directory
 		if err != nil {
 			return nil, fmt.Errorf("the request's working key: %w", err)
 		}
-		if err := writeKey(b.workStem(n), pemBytes); err != nil {
+		// The key kept is the one certified, read as worker will read it.
+		if err := checkPrivateFile(stem); err != nil {
 			return nil, err
 		}
-		if err := writeFile(b.workStem(n)+".pub", ssh.MarshalAuthorizedKey(cert.WorkingKey())); err != nil {
-			return nil, err
+		if key, err := protocol.ParseKey(file); err != nil {
+			return nil, fmt.Errorf("the request's working key: %w", err)
+		} else if !key.PublicKey().Equal(cert.WorkingKey()) {
+			return nil, refuse("the request's working key %s is not the key its certificate certifies: dromas cert request makes a new request", stem)
 		}
-		// The certificate last: a working key with no certificate is one that
-		// signed nothing.
-		if err := writeFile(b.workStem(n)+"-cert.pub", ssh.MarshalAuthorizedKey(cert.PublicKey())); err != nil {
+		if err := b.writeWork(file, cert); err != nil {
 			return nil, err
 		}
 		step("certificate installed")
-		st.certify, st.under = true, n
+		st.certify, st.under = true, cert.Serial()
 		p, at, err := b.renewFrom(ctx, st)
 		if err != nil {
 			return p, err
@@ -260,8 +276,8 @@ func (b *Mailbox) InstallCertificate(ctx context.Context, line []byte) (*protoco
 		if err := b.update(func(s store) error { return s.del(bucketMailbox, keyCertificateRequest) }); err != nil {
 			return p, err
 		}
-		for _, name := range []string{stem, stem + ".pub"} {
-			if err := removeIfExists(name); err != nil {
+		for _, ext := range []string{"", ".pub", ".cert"} {
+			if err := removeIfExists(stem + ext); err != nil {
 				return p, err
 			}
 		}
@@ -269,9 +285,10 @@ func (b *Mailbox) InstallCertificate(ctx context.Context, line []byte) (*protoco
 	})
 }
 
-// checkInstalled holds line, a certificate the identity holder made, to the
-// request this mailbox made last, and returns it (InstallCertificate).
-func (b *Mailbox) checkInstalled(line []byte) (*protocol.Certificate, error) {
+// checkInstalled holds sig, the identity holder's signature, and the
+// statement of the request this mailbox made last, to that request, and
+// returns the certificate they make (InstallCertificate).
+func (b *Mailbox) checkInstalled(sig []byte) (*protocol.Certificate, error) {
 	var req certificateRequest
 	if err := b.view(func(s store) error {
 		raw := s.get(bucketMailbox, keyCertificateRequest)
@@ -282,28 +299,32 @@ func (b *Mailbox) checkInstalled(line []byte) (*protocol.Certificate, error) {
 	}); err != nil {
 		return nil, err
 	}
-	asked, err := readPublicKey(b.path("work", "request.pub"))
+	stem := b.requestStem()
+	asked, err := readPublicKey(stem + ".pub")
 	if err != nil {
 		return nil, fmt.Errorf("the request's working key: %w", err)
 	}
-	key, _, _, _, err := ssh.ParseAuthorizedKey(line)
+	statement, err := os.ReadFile(stem + ".cert") //nolint:gosec // a path inside the mailbox's own directory
 	if err != nil {
-		return nil, refuse("the file holds no certificate as ssh-keygen -s writes one: %v", err)
+		return nil, fmt.Errorf("the request's certificate: %w", err)
 	}
-	cert, err := protocol.CheckCertificate(b.id, key, b.now())
+	if len(sig) != protocol.SignatureSize {
+		return nil, refuse("the file holds no signature as openssl pkeyutl -sign writes one for an ML-DSA-87 key: one is %d bytes, and the file holds %d", protocol.SignatureSize, len(sig))
+	}
+	cert, err := protocol.CheckCertificate(b.id, statement, sig, b.now())
 	switch {
 	case errors.Is(err, protocol.ErrCertificateNotBegun):
-		return nil, refuse("the certificate has not begun by this machine's clock: check this machine's clock against a time source you trust, or have its identity holder certify the request again")
+		return nil, refuse("the certificate has not begun by this machine's clock: check this machine's clock against a time source you trust, or make a new request")
 	case errors.Is(err, protocol.ErrCertificateTime):
-		return nil, refuse("the certificate has ended: its identity holder certifies the request again")
+		return nil, refuse("the certificate has ended: dromas cert request makes a new request")
 	case err != nil:
-		return nil, refuse("the certificate breaks a rule of PROTOCOL.md §5.2 for this mailbox's identity: %v", err)
+		return nil, refuse("the signature is not the identity's over the request's certificate, or the certificate breaks a rule of PROTOCOL.md §7 for this mailbox's identity: %v", err)
 	}
-	if !bytes.Equal(cert.WorkingKey().Marshal(), asked.Marshal()) {
-		return nil, refuse("the certificate certifies another key than the working key of this mailbox's last request: dromas cert request prints that key, and a request made since replaces the one before")
+	if !cert.WorkingKey().Equal(asked) {
+		return nil, refuse("the request's certificate certifies another key than the request's working key: dromas cert request makes a new request")
 	}
 	if cert.Serial() < req.Lowest {
-		return nil, refuse("the certificate's serial is %d, below %d, the lowest serial this mailbox's request gave: its identity holder certifies the request again at that serial or above", cert.Serial(), req.Lowest)
+		return nil, refuse("the certificate's serial is %d, below %d, the lowest serial this mailbox's request gave: dromas cert request makes a new request", cert.Serial(), req.Lowest)
 	}
 	own, err := b.revokedCerts(b.id.Address())
 	if err != nil {
@@ -324,10 +345,10 @@ func (b *Mailbox) checkInstalled(line []byte) (*protocol.Certificate, error) {
 // request the mailbox holds: one InstallCertificate kept, its request not yet
 // cleared.
 func (b *Mailbox) installedAt(n uint64) bool {
-	asked, err := os.ReadFile(b.path("work", "request.pub")) //nolint:gosec // a path inside the mailbox's own directory
+	asked, err := os.ReadFile(b.requestStem() + ".pub") //nolint:gosec // a path inside the mailbox's own directory
 	if err != nil {
 		return false
 	}
 	at, err := os.ReadFile(b.workStem(n) + ".pub") //nolint:gosec // a path inside the mailbox's own directory
-	return err == nil && bytes.Equal(bytes.TrimSpace(asked), bytes.TrimSpace(at))
+	return err == nil && bytes.Equal(asked, at)
 }

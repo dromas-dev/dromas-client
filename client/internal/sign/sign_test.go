@@ -1,13 +1,11 @@
 package sign
 
 import (
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"io"
 	"io/fs"
 	"path/filepath"
 	"reflect"
@@ -16,28 +14,23 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/ssh"
-
 	"github.com/dromas-dev/dromas-client/protocol"
-	"github.com/dromas-dev/dromas-client/protocol/sktest"
 )
 
 // Nothing in the module signs but this package: no other file outside
-// protocol and sshsig, which make signatures for whoever holds a key, calls
-// one of their signing functions, or a method that signs (an ssh.Signer's
-// Sign or SignWithAlgorithm, a certificate's SignCert). So a mailbox's keys sign
-// only through Identity and Work, and every signature is refused once the
-// mailbox is finished, however a new path reaches one. internal/forge signs as a
-// test's operator does, as a _test.go file may, so it is read as one: no
-// file but a test imports it.
+// protocol, which makes signatures for whoever holds a key, calls one of its
+// signing functions, or a method that signs (an ML-DSA key's Sign or
+// SignDeterministic). So a mailbox's keys sign only through Identity and
+// Work, and every signature is refused once the mailbox is finished, however
+// a new path reaches one. internal/forge signs as a test's operator does, as
+// a _test.go file may, so it is read as one: no file but a test imports it.
 func TestOnlySignSigns(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join("..", "..", "..")
 	signing := map[string][]string{
 		"protocol": {"Sign", "NewCertificate", "SignRevocation", "SignRevokedCertificates", "NewPass", "SignEnvelope"},
-		"sshsig":   {"Sign"},
 	}
-	methods := []string{"Sign", "SignWithAlgorithm", "SignCert"}
+	methods := []string{"Sign", "SignDeterministic"}
 	files := 0
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -45,7 +38,7 @@ func TestOnlySignSigns(t *testing.T) {
 		}
 		rel, _ := filepath.Rel(root, path)
 		if d.IsDir() {
-			if slices.Contains([]string{".git", "testdata", "protocol", "sshsig", filepath.Join("client", "internal", "sign"), filepath.Join("internal", "forge")}, rel) {
+			if slices.Contains([]string{".git", "testdata", "protocol", filepath.Join("client", "internal", "sign"), filepath.Join("internal", "forge")}, rel) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -89,61 +82,105 @@ func TestOnlySignSigns(t *testing.T) {
 	}
 }
 
+// Every signature the module makes is hedged (FIPS 204 §3.4): no file but a
+// test, in any package, protocol and this one included, calls an ML-DSA key's
+// SignDeterministic. The vectors are signed deterministically by OpenSSL, in
+// testdata/vectors/generate.sh.
+func TestNothingSignsDeterministically(t *testing.T) {
+	t.Parallel()
+	root := filepath.Join("..", "..", "..")
+	files := 0
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == ".git" || d.Name() == "testdata" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		files++
+		f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "SignDeterministic" {
+				rel, _ := filepath.Rel(root, path)
+				t.Errorf("%s: names SignDeterministic: every signature is hedged", rel)
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files < 20 {
+		t.Fatalf("read %d files: the walk found too few to have read the module", files)
+	}
+}
+
 // signers is every signer this package gives, answering finished, and every
 // method of each that signs, by name: a method not listed here fails
 // TestEverySignatureAsksTheMailbox.
 func signers(t *testing.T, finished Finished) map[string]func() error {
 	t.Helper()
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := ssh.NewSignerFromKey(priv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return signersOf(t, key, finished)
+	return signersOf(t, key, func() (*mldsa.PrivateKey, error) { return key, nil }, finished)
 }
 
-// signersOf is signers, with key as the identity's key and the working key.
-func signersOf(t *testing.T, key ssh.Signer, finished Finished) map[string]func() error {
+// signersOf is signers, with key as the identity's key, had from unlock.
+func signersOf(t *testing.T, key *mldsa.PrivateKey, unlock Unlock, finished Finished) map[string]func() error {
 	t.Helper()
+	pid, err := protocol.NewIdentity(key.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
 	// The key is had only for a mailbox that is not finished.
-	id := NewIdentity(key.PublicKey(), func() (ssh.Signer, func(), error) {
+	id := NewIdentity(pid, func() (*mldsa.PrivateKey, error) {
 		if err := finished(); err != nil {
 			t.Errorf("the key was had for a finished mailbox: %v", err)
 		}
-		return key, nil, nil
+		return unlock()
 	}, finished)
-	work := NewWork(key, finished)
-	pid, err := protocol.IdentityOf(key.PublicKey())
+	wkey, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	cert, err := protocol.NewCertificate(pid, key, wkey.PublicKey(), 2, now, 2*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, err := NewWork(wkey, cert, finished)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a := pid.Address()
 	p := &protocol.Prekey{Address: a, Serial: 1}
-	_, wpriv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wkey, err := ssh.NewPublicKey(wpriv.Public())
-	if err != nil {
-		t.Fatal(err)
-	}
+	q := &protocol.Prekey{Address: a, Rank: 2, Serial: 1}
 	r, err := protocol.NewRevokedCertificates(a, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return map[string]func() error{
-		"Identity.Certify":             func() error { _, err := id.Certify(pid, wkey, 2, time.Now(), 2*time.Hour); return err },
+		"Identity.Certify":             func() error { _, err := id.Certify(wkey.PublicKey(), 3, now, 2*time.Hour); return err },
 		"Identity.Revocation":          func() error { _, err := id.Revocation(a); return err },
 		"Identity.RevokedCertificates": func() error { _, err := id.RevokedCertificates(r); return err },
 		"Identity.Statement":           func() error { _, err := id.Statement(p); return err },
-		"Identity.Message":             func() error { _, err := id.Message([]byte("x"), a); return err },
-		"Identity.Pass":                func() error { _, _, err := id.Pass(a, "example.org", time.Now()); return err },
-		"Work.Statement":               func() error { _, err := work.Statement(p); return err },
-		"Work.Message":                 func() error { _, err := work.Message([]byte("x"), a); return err },
-		"Work.Pass":                    func() error { _, _, err := work.Pass(a, "example.org", time.Now()); return err },
+		"Identity.Message":             func() error { _, err := id.Message([]byte("x\n")); return err },
+		"Identity.Pass":                func() error { _, _, err := id.Pass(a, "example.org", now); return err },
+		"Work.Statement":               func() error { _, err := work.Statement(q); return err },
+		"Work.Message":                 func() error { _, err := work.Message([]byte("x\n")); return err },
+		"Work.Pass":                    func() error { _, _, err := work.Pass(a, "example.org", now); return err },
 	}
 }
 
@@ -183,29 +220,27 @@ func TestAFinishedMailboxSignsNothing(t *testing.T) {
 	}
 }
 
-// Every signature the identity makes with a security key that claims no user
-// was present is refused, as every verifier refuses it (PROTOCOL.md §3.2):
-// each signing method of Identity, read from the type
-// (TestEverySignatureAsksTheMailbox), fails with ErrNoUserPresence.
-func TestNoIdentitySignatureLacksUserPresence(t *testing.T) {
+// A key Unlock gives that is not the identity's own signs nothing: each
+// signing method of Identity, read from the type
+// (TestEverySignatureAsksTheMailbox), fails, and nothing is kept of the key.
+func TestAnotherKeySignsNothingAsTheIdentity(t *testing.T) {
 	t.Parallel()
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := sktest.New(priv, protocol.SKApplication)
+	other, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
 		t.Fatal(err)
 	}
-	key.Flags = 0
 	tried := 0
-	for name, f := range signersOf(t, key, func() error { return nil }) {
+	for name, f := range signersOf(t, key, func() (*mldsa.PrivateKey, error) { return other, nil }, func() error { return nil }) {
 		if !strings.HasPrefix(name, "Identity.") {
-			continue // a working key is an Ed25519 key, which has no flags
+			continue
 		}
 		tried++
-		if err := f(); !errors.Is(err, ErrNoUserPresence) {
-			t.Errorf("%s with a key that claims no user present: %v", name, err)
+		if err := f(); err == nil {
+			t.Errorf("%s with another key than the identity's: signed", name)
 		}
 	}
 	if tried == 0 {
@@ -213,32 +248,41 @@ func TestNoIdentitySignatureLacksUserPresence(t *testing.T) {
 	}
 }
 
-// refuses is a key that signs nothing, as an agent that no longer holds it.
-type refuses struct{ ssh.Signer }
-
-func (refuses) Sign(io.Reader, []byte) (*ssh.Signature, error) {
-	return nil, errors.New("agent: failed to sign challenge")
-}
-
-// A key an agent lends signs as the key does, and a signature the agent does
-// not make fails with the error its Unlock gives for it.
-func TestALentKeyFailsWithItsUnlocksError(t *testing.T) {
+// A working key signs only under the certificate of its own key, and a
+// statement only at its certificate's rank: the identity's statement at rank
+// 0 alone.
+func TestEachSignerSignsAtItsOwnRank(t *testing.T) {
 	t.Parallel()
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := ssh.NewSignerFromKey(priv)
+	pid, err := protocol.NewIdentity(key.PublicKey())
 	if err != nil {
 		t.Fatal(err)
 	}
-	locked := errors.New("locked")
-	failed := func(error) error { return locked }
-	if _, err := Lent(key, failed).Sign(rand.Reader, []byte("x")); err != nil {
-		t.Errorf("a lent key: %v", err)
+	wkey, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
 	}
-	id := NewIdentity(key.PublicKey(), func() (ssh.Signer, func(), error) { return Lent(refuses{key}, failed), func() {}, nil }, func() error { return nil })
-	if _, err := id.Revocation(protocol.Address{}); !errors.Is(err, locked) {
-		t.Errorf("a lent key its agent does not sign with: %v", err)
+	cert, err := protocol.NewCertificate(pid, key, wkey.PublicKey(), 7, time.Now(), 2*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	none := func() error { return nil }
+	if _, err := NewWork(key, cert, none); err == nil {
+		t.Error("a working key under another key's certificate was taken")
+	}
+	work, err := NewWork(wkey, cert, none)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := NewIdentity(pid, func() (*mldsa.PrivateKey, error) { return key, nil }, none)
+	a := pid.Address()
+	if _, err := work.Statement(&protocol.Prekey{Address: a, Rank: 0, Serial: 1}); err == nil {
+		t.Error("a working key signed a statement at rank 0")
+	}
+	if _, err := id.Statement(&protocol.Prekey{Address: a, Rank: 7, Serial: 1}); err == nil {
+		t.Error("the identity signed a statement at a certificate's rank")
 	}
 }

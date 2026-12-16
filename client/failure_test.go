@@ -293,7 +293,7 @@ func TestAPassUnderAnOlderCertificateIsReplaced(t *testing.T) {
 	if cur, _ := stateOf(b, "pass"); bytes.Equal(old, cur) {
 		t.Fatal("a new certificate did not bring a new pass")
 	}
-	if exists(workFile(b, first, "")) || !exists(workFile(b, numberOf(t, b), "-cert.pub")) {
+	if exists(workFile(b, first, "")) || !exists(workFile(b, numberOf(t, b), ".cert")) {
 		t.Fatal("the older working key was kept, or the new one is missing")
 	}
 	b.SetRecord(t, "pass", old)

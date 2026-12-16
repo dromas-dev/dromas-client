@@ -33,7 +33,7 @@ import (
 func message(t *testing.T, e *env, from, to *client.Mailbox, envelope string) string {
 	t.Helper()
 	line := []byte(envelope + "\n")
-	return e.seal(to, line, forge.Sign(t, worker(t, from), line, to.Address()))
+	return e.seal(to, forge.Sign(t, worker(t, from), line)...)
 }
 
 // A refusal says which check failed by a code from a closed set and in this
@@ -125,7 +125,7 @@ func TestAnAPIErrorPrintsNoneOfTheServersWords(t *testing.T) {
 	for _, code := range protocol.Codes() {
 		got := answer(code.Status(), protocol.Problem{
 			Type: code.TypeURI(), Title: injected, Status: int64(code.Status()), Detail: injected, Code: code, Hint: injected,
-			KeyTypes: []string{injected, protocol.IdentityEd25519}, KeyType: injected, Member: injected, MinVersion: injected,
+			Member: injected, MinVersion: injected,
 			QuotaID: protocol.Quota(injected), Subject: protocol.Subject(injected),
 		})
 		if strings.Contains(got, "SYSTEM") || strings.Contains(got, "evil") || strings.ContainsAny(got, "\n\r\x1b") || strings.Contains(got, "an answer this client does not know") {
@@ -186,7 +186,7 @@ func TestMadeUpSendersLeaveNothingInPeers(t *testing.T) {
 		}
 		// An envelope that names A, signed by another mailbox's working key.
 		line := e.line(a.Identity().Document(), a.Address(), b.Address(), strconv.Itoa(i))
-		listed[e.seal(b, line, forge.Sign(t, worker(t, o), line, b.Address()))] = madeUp.String()
+		listed[e.seal(b, forge.Sign(t, worker(t, o), line)...)] = madeUp.String()
 	}
 	reads, madeUp := map[protocol.Address]int{}, 0
 	e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
@@ -252,7 +252,7 @@ func TestADrainIsBounded(t *testing.T) {
 	t.Run("bytes", func(t *testing.T) {
 		e := newEnv(t)
 		a, b := e.mailbox(), e.mailbox()
-		client.SetDrainLimits(t, 1000, 7500, 100) // each message below is 6,144 bytes of ciphertext
+		client.SetDrainLimits(t, 1000, 20000, 100) // each message below is 13,312 bytes of ciphertext
 		for range 4 {
 			send(t, a, b, strings.Repeat("x", 2500))
 		}
@@ -636,7 +636,7 @@ func TestAFileWithoutOneNativeStanzaIsRefusedUndecrypted(t *testing.T) {
 			t.Fatal(err)
 		}
 		env.Identity = a.Identity().Document()
-		line, sig, err := protocol.SignEnvelope(env, worker(t, a))
+		line, sig, err := forge.SignEnvelope(worker(t, a), env)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -695,7 +695,7 @@ func TestTwoNativeStanzasOneToARetiredPrekeyAreRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.Identity = a.Identity().Document()
-	line, sig, err := protocol.SignEnvelope(env, worker(t, a))
+	line, sig, err := forge.SignEnvelope(worker(t, a), env)
 	if err != nil {
 		t.Fatal(err)
 	}

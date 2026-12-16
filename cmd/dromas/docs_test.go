@@ -473,9 +473,8 @@ func TestTheConfigurationReferenceNamesEveryKey(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, m := range name.FindAllStringSubmatch(string(src), -1) {
-				// The tests' own hooks, and the count agent add hands the askpass
-				// helper it runs, are no reader's to set.
-				if !strings.HasPrefix(m[1], "DROMAS_TEST_") && m[1] != triesEnv {
+				// The tests' own hooks are no reader's to set.
+				if !strings.HasPrefix(m[1], "DROMAS_TEST_") {
 					read[m[1]] = true
 				}
 			}
@@ -484,7 +483,7 @@ func TestTheConfigurationReferenceNamesEveryKey(t *testing.T) {
 	for _, m := range regexp.MustCompile("`(DROMAS_[A-Z_]+)`").FindAllStringSubmatch(page, -1) {
 		named[m[1]] = true
 	}
-	if len(read) < 10 {
+	if len(read) < 6 {
 		t.Fatalf("read %d environment variables: the reading is broken", len(read))
 	}
 	for v := range read {

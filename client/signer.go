@@ -30,7 +30,7 @@ import (
 // (sign.Work).
 type signer interface {
 	Statement(*protocol.Prekey) ([]byte, error)
-	Message(line []byte, to protocol.Address) ([]byte, error)
+	Message(line []byte) ([]byte, error)
 	Pass(a protocol.Address, server string, now time.Time) (string, time.Time, error)
 }
 
@@ -69,7 +69,7 @@ func (b *Mailbox) rankOf(n uint64) (uint64, error) {
 	if rec == nil {
 		return 0, fmt.Errorf("the mailbox's state file keeps no statement of prekey %d", n)
 	}
-	o, err := protocol.PrekeyOrder(rec.Statement, rec.Signature)
+	o, err := protocol.PrekeyOrder(rec.Statement, rec.Certificate)
 	if err != nil {
 		return 0, fmt.Errorf("the mailbox's state file keeps a statement of prekey %d that does not parse: %w", n, err)
 	}

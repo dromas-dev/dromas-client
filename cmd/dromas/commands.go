@@ -105,7 +105,6 @@ can make one. A mailbox keeps every revocation that verifies, of an address and
 of an address's certificates, and checks what it sends and receives against
 them.`,
 			e.makeCmd(), e.publishCmd(), e.keepCmd(), e.askCmd()),
-		e.agentGroup(),
 	)
 	// dromas --version is dromas version, as gh's and git's are. The flag is
 	// declared here so cobra adds none of its own, which would take -v.
@@ -183,7 +182,7 @@ func orNil(s string) any {
 }
 
 func (e *cli) initCmd() *cobra.Command {
-	var idType, revocationFile string
+	var revocationFile string
 	var offline, restore bool
 	c := command("init [flags]", "create this mailbox and register it, and print its link",
 		`Create this mailbox and register it, and print its address and link,
@@ -193,7 +192,10 @@ mailbox says.
 With --offline, the identity certifies a working key with each prekey, for as
 long as the server accepts one, and the working key signs. This is permanent,
 because the server and the mailbox's correspondents then accept no statement
-that the identity signs.
+that the identity signs. The identity's key file is then needed only to certify
+a working key and to revoke: keep it on another machine (dromas cert request),
+or wrap it with age -p, and the passphrase is asked at the terminal when a
+command needs the key.
 
 Run with an identity file and nothing else of the mailbox, init restores that
 mailbox, under a certificate when the server serves a statement under one or
@@ -222,12 +224,7 @@ again, to receive from, send to or sign under, until it sees that revocation
 again. On a mailbox whose state
 matches, init --restore changes nothing, so it can run at every start. A mailbox
 restored from its identity alone needs no --restore.`,
-		checked(nargs(0, 0), func(c *cobra.Command, _ []string) error {
-			if idType != "" && !slices.Contains(client.MadeIdentityTypes(), idType) {
-				return wrong(c, "%s makes an identity of the key type %s, and %q is not one", c.CommandPath(), strings.Join(client.MadeIdentityTypes(), " or "), idType)
-			}
-			return nil
-		}), func(c *cobra.Command, _ []string) error {
+		nargs(0, 0), func(c *cobra.Command, _ []string) error {
 			opt := e.opt
 			opt.WorkingKey, opt.Restore = offline, restore
 			if revocationFile == "" {
@@ -244,11 +241,6 @@ restored from its identity alone needs no --restore.`,
 				opt.RevocationFile = p
 			}
 			var warning any
-			// A type of PROTOCOL.md §4.1 reaches every mailbox; an optional one only
-			// those whose clients verify it (§7).
-			if opt.IdentityType = idType; idType != "" && !protocol.AcceptsSender(nil, idType) {
-				warning = fmt.Sprintf("WARNING: a mailbox whose identity is of the optional key type %s can neither write to nor hear from a mailbox whose client does not verify that type. Every client verifies ssh-ed25519, which init makes without --identity-type.", idType)
-			}
 			b, err := client.Init(c.Context(), e.dir, opt)
 			if err != nil {
 				// An acknowledgement that committed before init failed is said
@@ -282,7 +274,6 @@ restored from its identity alone needs no --restore.`,
 	c.Flags().BoolVar(&restore, "restore", false, "acknowledge a state that does not match prekeys/, as after state is lost or restored from an older copy, so the mailbox runs again; on a state that matches, it changes nothing")
 	c.Flags().BoolVar(&offline, "offline", false, "register the mailbox under a certificate, whose working key signs in place of its identity: permanent")
 	c.Flags().StringVar(&revocationFile, "revocation-file", "", "write this mailbox's revocation record, as dromas revocation make prints it, to this new `file`: $DROMAS_REVOCATION_FILE")
-	c.Flags().StringVar(&idType, "identity-type", "", "make the identity a key of this `type`, not ssh-ed25519: "+protocol.IdentityP256+", which every client verifies too")
 	return c
 }
 
@@ -1412,15 +1403,16 @@ func (e *cli) remedied(own protocol.Address, r *client.Remedy, err error) error 
 
 func (e *cli) requestCmd() *cobra.Command {
 	return command("request", "make a new working key for the identity's holder to certify",
-		fmt.Sprintf(`Make a new working key, and print the request for its certificate: one
-"certificate_request" line. Save the line's working key as request.pub in the
-directory of the identity key file, run the line's command there, with the key
-file's own name in place of identity, and bring the certificate it writes,
-request-cert.pub, back to dromas cert install.
+		fmt.Sprintf(`Make a new working key and the statement of its certificate, and print the
+request: one "certificate_request" line. Save the line's certificate, decoded
+from base64, as request.cert in the directory of the identity key file, run
+the line's command there, with the key file's own name in place of identity,
+and bring the signature it writes, request.cert.sig, back to dromas cert
+install. The command needs OpenSSL 3.5 or later.
 
 The certificate's serial is at least the request's lowest_serial, and the
-certificate runs for at most max_certificate_lifetime_seconds. A request made
-later replaces this one.
+certificate runs for max_certificate_lifetime_seconds. A request made later
+replaces this one.
 
 The mailbox renews under the certificate it holds until then. Give it the next
 certificate before its current one has %d days left, because no message is
@@ -1445,10 +1437,11 @@ certificate_signs_messages_until.`, protocol.TTL/(24*time.Hour)),
 
 func (e *cli) installCmd() *cobra.Command {
 	return command("install <file>", "check the certificate of the last request, and renew under it",
-		`Check the certificate in the file, as ssh-keygen -s writes one for the request
-dromas cert request printed last, and publish a new prekey under it. The
-certificate is checked by every rule a verifier holds it to, for this mailbox's
-working key, at a serial no lower than the request's.
+		`Check the signature in the file, as openssl pkeyutl writes one when the
+request's command signs the certificate of the request dromas cert request
+printed last, and publish a new prekey under that certificate. The certificate is checked by every rule a
+verifier holds it to, for this mailbox's working key, at a serial no lower than
+the request's.
 
 A certificate that began less than an hour ago is refused until that hour has
 passed. A certificate is refused, too, where the identity has revoked
@@ -1459,11 +1452,11 @@ published: make a new request then.`,
 			if err != nil {
 				return err
 			}
-			line, err := readSmall(args[0])
+			sig, err := readSmall(args[0])
 			if err != nil {
 				return err
 			}
-			p, err := b.InstallCertificate(c.Context(), line)
+			p, err := b.InstallCertificate(c.Context(), sig)
 			if p != nil {
 				if werr := e.out(prekey(p)); werr != nil {
 					return werr
@@ -1474,10 +1467,10 @@ published: make a new request then.`,
 }
 
 // maxCertificateFile is the most bytes dromas cert install reads of a
-// certificate file: one -cert.pub line of any key type is far below it.
+// signature file: a signature of any key type is far below it.
 const maxCertificateFile = 64 << 10
 
-// readSmall reads a certificate file the caller named, up to maxCertificateFile.
+// readSmall reads a signature file the caller named, up to maxCertificateFile.
 func readSmall(name string) ([]byte, error) {
 	f, err := os.Open(name) //nolint:gosec // a file the caller named
 	if err != nil {
@@ -1489,7 +1482,7 @@ func readSmall(name string) ([]byte, error) {
 		return nil, err
 	}
 	if len(data) > maxCertificateFile {
-		return nil, fmt.Errorf("the file is longer than %d bytes, and a certificate as ssh-keygen -s writes one is far shorter", maxCertificateFile)
+		return nil, fmt.Errorf("the file is longer than %d bytes, and a signature as openssl pkeyutl -sign writes one is far shorter", maxCertificateFile)
 	}
 	return data, nil
 }
