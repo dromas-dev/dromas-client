@@ -273,6 +273,8 @@ OpenSSL makes every signature here with ML-DSA-87's deterministic variant (`-pke
 
 So each of those vectors is in the standard's format, not in this code's reading of it.
 
-**A second age implementation reads each ciphertext,** because the `age` in the preceding list is filippo.io/age, the library that this client encrypts with. That second implementation is typage. It hasn't yet read `message/a-to-b.age` as `generate.sh` now makes it, so the `TestTheCiphertextsAreTheOnesTypageRead` test in `protocol` fails until typage decrypts the file to exactly its `.plain` and refuses it with one byte flipped, and this page records the file's hash.
+**A second age implementation read the ciphertext once,** because the `age` in the preceding list is filippo.io/age, the library that this client encrypts with. That second implementation is typage (`age-encryption` 0.3.1 on npm, with `@noble/post-quantum` 0.5.4 on its own `@noble/curves` 2.0.1 and `@noble/hashes` 2.0.1, and `@noble/curves` 2.4.0, `@noble/hashes` 2.4.0, `@noble/ciphers` 2.4.0, and `@scure/base` 2.4.0, each tarball checked by npm against the registry's integrity hash). It decrypted `message/a-to-b.age` (sha256 `c5956be6f4614b060ae5b8feafc06ded49b3847c14e5cd1e27abbac18325b0cd`) to exactly its `.plain`, and derived the prekey's recipient from its identity. With one byte flipped, it refused the file.
+
+`generate.sh` keeps the file, so that result holds while its hash matches. The `TestTheCiphertextsAreTheOnesTypageRead` test in `protocol` checks the hash: if the file is made again, the test fails until a second implementation reads the new file and this page records its hash.
 
 Every other vector is a conformance check of this project's own: an implementation passes it by giving the verdict that the vector names.
