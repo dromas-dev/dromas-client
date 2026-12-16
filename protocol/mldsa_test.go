@@ -11,6 +11,10 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -348,6 +352,52 @@ func TestSignMLDSA(t *testing.T) {
 	}
 	if err := VerifyMLDSA(k65.PublicKey(), msg, sig65); !errors.Is(err, errNotMLDSA87) {
 		t.Errorf("verified under an ML-DSA-65 key: %v", err)
+	}
+}
+
+// VerifyMLDSA is the one verifier: no other file in the module but a test
+// calls crypto/mldsa's Verify, so each check it makes, the length first, is
+// made of every signature.
+func TestOnlyVerifyMLDSAVerifies(t *testing.T) {
+	t.Parallel()
+	root := ".."
+	files := 0
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == ".git" || d.Name() == "testdata" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		files++
+		f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		ast.Inspect(f, func(n ast.Node) bool {
+			sel, ok := n.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "mldsa" && sel.Sel.Name == "Verify" && rel != filepath.Join("protocol", "mldsa.go") {
+				t.Errorf("%s: calls mldsa.Verify: a signature is verified only by protocol.VerifyMLDSA", rel)
+			}
+			return true
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files < 20 {
+		t.Fatalf("read %d files: the walk found too few to have read the module", files)
 	}
 }
 
