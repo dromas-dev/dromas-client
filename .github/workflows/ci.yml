@@ -58,6 +58,24 @@ jobs:
         with:
           go-version: stable
           check-latest: true
+      - name: the temporary directory on the D drive
+        # GitHub's Windows images keep the workspace and RUNNER_TEMP on D:, which
+        # they describe as the faster storage for build I/O (actions/runner-images
+        # issues 15314 and 8755); TMP and TEMP stay on C: unless set.
+        # The tests make and delete thousands of mailboxes under TMP, each with a
+        # database that bbolt flushes to the disk once. pip's CI moves TEMP to D:
+        # for its tests, and actions/setup-go installs Go there, for the same
+        # reason. The directory's access list is a user profile's TEMP's: the
+        # job's user, SYSTEM and the Administrators alone, as checkKeptDir
+        # requires of a mailbox's directory.
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $tmp = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\tmp").FullName
+          $self = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          icacls $tmp /inheritance:r /grant:r "*${self}:(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'
+          if ($LASTEXITCODE -ne 0) { throw "icacls $tmp" }
+          Add-Content -Path $env:GITHUB_ENV -Value "TMP=$tmp", "TEMP=$tmp"
       - name: tools
         run: |
           go version; openssl version; jq --version; curl --version | head -1; bash --version | head -1
