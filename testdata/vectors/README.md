@@ -1,6 +1,6 @@
 # Dromas v1 test vectors
 
-This directory holds files that any Dromas implementation can check itself against. Stock tools make most of the files: `generate.sh` uses `bash`, `od`, `base64`, `fold`, `sha256sum`, `ssh-keygen`, `openssl`, and `age` and `age-keygen` 1.3 or later. It needs the GNU coreutils: it runs `head -c -1`, which BSD `head` refuses, and it writes the output of `wc -c` into vectors, which BSD `wc` pads with spaces. On every run, `age-keygen` checks the recipient of the prekey of B and C, and `age` decrypts the three ciphertexts. `age` encrypts a ciphertext only when its file is missing. A Go test makes the files that no stock tool can write, from the same published keys (`DROMAS_WRITE_VECTORS=1 go test ./protocol`, in `protocol/vectors_test.go` and `protocol/skvectors_test.go`). Those include every file of mailboxes D and E, whose identities are security keys: no stock tool signs as a security key without one.
+This directory holds files that any Dromas implementation can check itself against. Stock tools make most of the files: `generate.sh` uses `bash`, `od`, `base64`, `fold`, `sha256sum`, `ssh-keygen`, `openssl` (OpenSSL 3.5 or later, for `mldsa/`), and `age` and `age-keygen` 1.3 or later. It needs the GNU coreutils: it runs `head -c -1`, which BSD `head` refuses, and it writes the output of `wc -c` into vectors, which BSD `wc` pads with spaces. On every run, `age-keygen` checks the recipient of the prekey of B and C, and `age` decrypts the three ciphertexts. `age` encrypts a ciphertext only when its file is missing. A Go test makes the files that no stock tool can write, from the same published keys (`DROMAS_WRITE_VECTORS=1 go test ./protocol`, in `protocol/vectors_test.go` and `protocol/skvectors_test.go`). Those include every file of mailboxes D and E, whose identities are security keys: no stock tool signs as a security key without one.
 
 Judge every vector at the time in `now`, with the revocations of certificates that a reader holds (PROTOCOL.md §5):
 
@@ -366,6 +366,68 @@ The `ok` vectors: an empty object, null members beside a revocation (a null memb
 `ok-as-a-sender-writes-it` is the one form that a client writes (PROTOCOL.md §8).
 
 **Expected result:** each `ok-*` vector is read as the same three values as `a/pass.authorization`, so each one verifies for mailbox A at `./now` as that pass does. Each `bad-*` vector isn't a pass, and a server answers it with `401 invalid_pass`.
+
+## ML-DSA-87 vectors: `mldsa/`
+
+`mldsa/` holds the vectors of ML-DSA-87 (FIPS 204): its keys, identity documents, addresses, key files, and signatures. OpenSSL 3.5 or later makes each file, in `generate.sh`. Nothing in `mldsa/` names, or is named by, a vector outside it.
+
+### Keys
+
+**The keys are published test keys:** the seeds of NIST's ACVP ML-DSA key generation tests (usnistgov/ACVP-Server, `gen-val/json-files/ML-DSA-keyGen-FIPS204/internalProjection.json`, commit `c719d09ba78c58c8a2083f0967c23fafb2e088bc`). Each `mldsa/input/<name>.ml-dsa-<n>` file holds the seed, and then the public key that ACVP gives for it, in hex. `generate.sh` and `TestMLDSAKeysAreACVPs` each check that the seed gives that public key.
+
+- **Mailbox A's identity** is the ML-DSA-87 test case of ACVP `tcId` 51, in `mldsa/input/a.ml-dsa-87`.
+- **Mailbox B's identity** is ML-DSA-87 `tcId` 52, in `mldsa/input/b.ml-dsa-87`.
+- **The two keys of another type** are ML-DSA-65 `tcId` 26 and ML-DSA-44 `tcId` 1, in `mldsa/input/other.ml-dsa-65` and `mldsa/input/other.ml-dsa-44`.
+
+### `mldsa/a/`, `mldsa/b/`
+
+Each directory holds the following:
+
+- `identity.doc`: `dromas-v1`, a line feed, and then the DER `SubjectPublicKeyInfo` of the key (RFC 9881: `id-ml-dsa-87`, with no parameters). It's 2,624 bytes, and its first 32 bytes are the same in every document.
+- `address`: `d_` and the SHA-384 of `identity.doc` in unpadded base64url.
+- `key.pem`: the key file, a PEM `PRIVATE KEY` block of the seed-only PKCS #8 (RFC 9881 §6), as `openssl genpkey -provparam ml-dsa.output_formats=seed-only` writes it. Go's `x509.MarshalPKCS8PrivateKey` writes the same bytes.
+
+**Expected result:** each document and key file is valid, each address is its document's, and each key file holds its document's key.
+
+### `mldsa/identity/*.doc`
+
+Documents that a reader refuses:
+
+- `unsupported-ml-dsa-65.doc` and `unsupported-ml-dsa-44.doc` are well-formed documents of another type: the tag line and the `SubjectPublicKeyInfo` of a key of another ML-DSA parameter set. A reader refuses each with its code for a key type that it doesn't support (`unsupported_key_type`), never as malformed.
+- Each other document is malformed: `truncated` (A's document less its last byte), `trailing-byte` (with a zero byte after it), `no-tag` (the `SubjectPublicKeyInfo` alone), `wrong-tag` (`dromas-v2`), `crlf` (a carriage return before the line feed), `pem` (the key in PEM, which `openssl pkey -pubout` writes by default, instead of DER), `parameters-null` (`id-ml-dsa-87` with NULL parameters, which RFC 9881 §2 says must be absent), and `unused-bits` (the key's BIT STRING claims one unused bit). Go's `x509.ParsePKIXPublicKey` reads `unused-bits` as another key, shifted one bit, so only a reader that holds the document to its one encoding refuses it.
+
+### `mldsa/key/*.pem`
+
+Key files that a client refuses, each naming its refusal in the setting that writes the one form (`ml-dsa.output_formats=seed-only`):
+
+- `bad-seed-and-expanded.pem`: A's key as OpenSSL writes it by default, the seed and the expanded key. `openssl pkey -provparam ml-dsa.output_formats=seed-only` writes it again as `mldsa/a/key.pem`.
+- `bad-expanded-only.pem`: A's expanded key, with no seed.
+- `bad-ml-dsa-65.pem`: a seed-only key of ML-DSA-65.
+
+### `mldsa/sig/`
+
+Signatures, each the raw 4,627 bytes that FIPS 204 gives, with the empty context string, over one of two messages: `empty.txt`, which has no bytes, and `text.txt`, one line.
+
+- `ok-<mailbox>-<message>.sig`: the signature of mailbox A or B over `<message>.txt`.
+- Each `bad-*.sig` stands in place of A's signature over `text.txt`: `bad-short` is 4,626 bytes (`ok-a-text` less its last byte), `bad-long` is 4,628 bytes (a zero byte after it), `bad-flipped` has the low bit of byte 2,313 flipped, and `bad-context` is A's signature made with the context string `dromas`.
+
+**Expected result:** each `ok-*` signature verifies under its mailbox's document, and under the other mailbox's not. Each `bad-*` signature is refused: `bad-short` and `bad-long` for their length, before they are verified.
+
+### `mldsa/wycheproof/`
+
+`mldsa_87_verify_test.json` holds the ML-DSA-87 verification tests of Wycheproof, as the repository `C2SP/wycheproof` holds the file at commit `20b256949ea8f21a11375619b1825027ca0668bd` in `testvectors_v1/`, under the Apache License 2.0. Its SHA-256 is `54adffe10f6dad7941ffd97f77ad4e5c85cb3a54d44cf5ce1c95cb1757b9ba14`, which `TestMLDSAWycheproof` checks.
+
+**Expected result:** each signature that the file calls valid and makes with no context string verifies. Each other signature is refused, including the ones that the file calls valid with a context string, because every signature of Dromas has the empty context string.
+
+### Determinism and the tools that check `mldsa/`
+
+OpenSSL makes every signature here with its deterministic variant (`-pkeyopt deterministic:1`, FIPS 204 §3.4), so each file regenerates byte for byte, and Go's `SignDeterministic` with the empty context gives the same bytes (`TestMLDSAVectorSignaturesAreGos`). A client signs with the hedged variant, so its signatures differ each time.
+
+`TestMLDSAVectorsByOpenSSL` in `protocol` checks the files with OpenSSL 3.5 or later, and skips where `openssl` is older, or is LibreSSL, and says so:
+
+- `openssl pkeyutl -verify -rawin` verifies each `ok-*` signature under the `SubjectPublicKeyInfo` of its mailbox's document, and refuses it with one byte flipped, and refuses each `bad-*` signature.
+- `openssl pkey` reads each document's `SubjectPublicKeyInfo` as an ML-DSA-87 key and writes it back byte for byte, and `openssl dgst -sha384` gives each address.
+- Each key file goes from OpenSSL to Go, and from Go to OpenSSL, as the same bytes, and each side verifies what the other signs with it.
 
 ## Determinism
 
