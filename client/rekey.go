@@ -902,7 +902,7 @@ func (b *Mailbox) removePrekey(n uint64) error {
 	// (heldWorker), and one above it may be a certificate the identity holder
 	// gave.
 	if rank, err := b.publishedRank(); err == nil && n < rank {
-		for _, ext := range []string{"", ".pub", "-cert.pub"} {
+		for _, ext := range workFiles {
 			if err := removeIfExists(b.workStem(n) + ext); err != nil {
 				return err
 			}

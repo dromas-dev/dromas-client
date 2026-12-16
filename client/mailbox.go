@@ -598,13 +598,11 @@ func (b *Mailbox) init(ctx context.Context) (*Mailbox, error) {
 	if err := CheckLayout(b.dir, b.layout); err != nil {
 		return nil, err
 	}
-	// A mailbox with identity.pub and no key file has its key in an agent. A
-	// name counts as there where Lstat finds it, so a link to nothing, or a file
-	// that cannot be read, never counts as no identity, and a volume not mounted
-	// makes no new address. An identity.pub that cannot be read is refused. A key
-	// file that cannot be read, beside a readable identity.pub, is not used: the
-	// key must come from the agent, and init fails as identity_locked where the
-	// agent does not hold it.
+	// A mailbox with identity.pub and no key file has its key kept elsewhere
+	// (client/certrequest.go). A name counts as there where Lstat finds it, so
+	// a link to nothing, or a file that cannot be read, never counts as no
+	// identity, and a volume not mounted makes no new address. An identity.pub
+	// that cannot be read is refused.
 	key, err := present(b.path("identity"))
 	if err != nil {
 		return nil, err
@@ -1187,7 +1185,9 @@ func (b *Mailbox) begin(serial uint64) error {
 			// A certificate its identity holder gave at that serial stays
 			// (InstallCertificate): only its request's working key is in it.
 			if !b.installedAt(old) {
-				names = append(names, b.workStem(old), b.workStem(old)+".pub", b.workStem(old)+"-cert.pub")
+				for _, ext := range workFiles {
+					names = append(names, b.workStem(old)+ext)
+				}
 			}
 			for _, name := range names {
 				if err := removeIfExists(name); err != nil {
