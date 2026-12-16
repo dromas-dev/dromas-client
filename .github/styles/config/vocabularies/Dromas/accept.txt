@@ -48,3 +48,4 @@ GitHub CLI
 recv
 addr
 umask
+Wycheproof
