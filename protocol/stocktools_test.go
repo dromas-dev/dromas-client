@@ -18,8 +18,8 @@ import (
 // tools this project did not write, so that each is the standard's format and
 // not this code's reading of it (testdata/vectors/README.md, PROTOCOL.md §16):
 // age decrypts the message with its prekey's published test identity to
-// exactly its plaintext, and with another key not at all; head and tail split
-// that plaintext into the line and its signature; openssl verifies each
+// exactly its plaintext, and with another key not at all; head, tail and dd
+// split that plaintext into the line and its signature; openssl verifies each
 // signature of a statement, a pass, a revocation and a message under its
 // signer's key, read from the identity document or from line 6 of the
 // certificate, and gives each address, "d_" and the SHA-384 of its identity
@@ -106,11 +106,12 @@ func TestVectorsByToolsNotOurs(t *testing.T) {
 	t.Run("split", func(t *testing.T) {
 		tool(t, "head")
 		tool(t, "tail")
+		tool(t, "dd")
 		line, err := run(t, nil, "head", "-n", "1", "message/a-to-b.plain")
 		if err != nil {
 			t.Fatal(err)
 		}
-		sig, err := run(t, nil, "head", "-c", "4627", "message/a-to-b.sig")
+		sig, err := run(t, nil, "dd", "if=message/a-to-b.sig", "bs=4627", "count=1")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -119,7 +120,7 @@ func TestVectorsByToolsNotOurs(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !bytes.Equal(line, file(t, "message/a-to-b.line")) || !bytes.HasPrefix(after, sig) || len(sig) != 4627 {
-			t.Error("head and tail do not split message/a-to-b.plain into its .line and the 4,627 bytes of its .sig")
+			t.Error("head, tail and dd do not split message/a-to-b.plain into its .line and the 4,627 bytes of its .sig")
 		}
 	})
 
