@@ -158,7 +158,7 @@ Where this document uses a term below as a defined term, the term has the sense 
 - **Lookup**, **look up:** `GET /v1/<A>` (Section 11.8). A mailbox **looks itself up** at its own address.
 - **Served:** as given by a server in the answer to a lookup (Section 11.8).
 - **Renewal**, **renew:** publishing a new prekey statement, either by `PUT /v1/<A>/prekey` (Section 11.9) or, when the server has forgotten the mailbox, as a registration (Section 12.4).
-- **Identical retry:** a registration or a renewal whose prekey statement and signature, and certificate and certificate signature where it carries them, are byte for byte the ones that the server keeps as current. In a registration, the identity document is also byte for byte the one that the server keeps (Sections 11.7, step 5; 11.9).
+- **Identical retry:** a registration or a renewal whose prekey statement, and certificate statement where it carries one, are byte for byte the ones that the server keeps as current, whatever their signatures. In a registration, the identity document is also byte for byte the one that the server keeps (Sections 11.7, step 5; 11.9).
 - **Send:** `POST /v1/<B>/messages` (Section 11.10). A send's **receipt** is the send's `201` answer, or the `200` answer of the send's dedupe (Section 11.10, step 6).
 - **List**, **poll:** `GET /v1/<B>/messages`, which answers the oldest page of a mailbox's messages (Section 11.11).
 - **Long poll:** a list whose answer the server delays (Section 11.11).
@@ -220,12 +220,12 @@ Outside age, the protocol defines no keyed function. The protocol applies plain 
 
 ### 3.2. Signatures
 
-Every signature is an ML-DSA-87 signature (FIPS 204), made by ML-DSA.Sign and checked by ML-DSA.Verify (FIPS 204 Algorithms 2 and 3), with the empty context string. The signed bytes are the message `M` of those two algorithms. For example, with OpenSSL, which reads the signed bytes and the keys from files:
+A signature is of its key's type, and this version defines one type: every signature is an ML-DSA-87 signature (FIPS 204), made by ML-DSA.Sign and checked by ML-DSA.Verify (FIPS 204 Algorithms 2 and 3), with the empty context string. The signed bytes are the message `M` of those two algorithms. For example, with OpenSSL, which reads the signed bytes and the keys from files:
 
     openssl pkeyutl -sign -rawin -inkey identity.pem -in statement -out statement.sig
     openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey identity.spki -in statement -sigfile statement.sig
 
-- **A signature is exactly 4,627 bytes,** the ML-DSA-87 signature size (FIPS 204 Table 2). A verifier MUST refuse a signature of any other length before it verifies the signature (FIPS 204 Section 3.6.2). A signature is carried raw in a message's plaintext (Section 9.2), and in base64 (Section 2.2) in a JSON member or a header.
+- **A signature is exactly the length of its key type's signatures:** an ML-DSA-87 signature is exactly 4,627 bytes (FIPS 204 Table 2). A verifier MUST refuse a signature of any other length before it verifies the signature (FIPS 204 Section 3.6.2). A key type defined later states its signature's length. A signature is carried raw in a message's plaintext (Section 9.2), and in base64 (Section 2.2) in a JSON member or a header.
 - **The context string is empty,** as RFC 9881 Section 3 leaves it. What a signature is for is in the signed bytes: each statement begins with a tag line that names the statement and its version, then the address of its mailbox, and an envelope is a line of JSON (Section 9.1), which no tag line is. So a signature over one kind of text never verifies as a signature over another kind, or over another mailbox's text.
 - **A signer MUST NOT sign with HashML-DSA** (FIPS 204 Section 5.4), which RFC 9881 Section 8.3 rules out too. A verifier verifies only ML-DSA.
 - **A signer MUST sign with the hedged variant** (FIPS 204 Section 3.4). A verifier cannot tell the hedged variant from the deterministic one, and verifies both the same way. So signing the same bytes twice gives two different signatures, and both verify.
@@ -278,12 +278,13 @@ identity-document = %s"dromas-v1" LF spki
 spki              = mldsa87-spki / other-spki
 mldsa87-spki      = %x30.82.0A.32.30.0B.06.09.60.86.48.01.65.03.04.03.13
                     %x03.82.0A.21.00 2592OCTET
-other-spki        = <a SubjectPublicKeyInfo of another algorithm, in DER, see [RFC 5280], Section 4.1.2.7>
+other-spki        = <a DER SEQUENCE of an AlgorithmIdentifier and a BIT STRING whose OID is not id-ml-dsa-87, see [RFC 5280], Section 4.1.2.7>
 ```
 
 - **A key of this type has no key checks.** Every 2,592-byte string is an ML-DSA-87 public key (FIPS 204 Algorithm 23). So one key has one document, and one address.
-- **A document of this type is exactly `mldsa87-spki` after its tag line.** A reader refuses, as malformed, a document whose bytes after line 1 name `id-ml-dsa-87` in any other way: with parameters, with another length, in an encoding that is not DER, or with any byte after the key.
-- **A reader MUST refuse as `unsupported_key_type`, never as malformed, a document of the form `other-spki`:** line 1 the tag, then one SubjectPublicKeyInfo in DER whose algorithm is not `id-ml-dsa-87`, and nothing after it (Section 15.4). That is a key type that this version does not define.
+- **A document of this type is exactly `mldsa87-spki` after its tag line.**
+- **A reader MUST refuse as `unsupported_key_type`, never as malformed, a document of the form `other-spki` (Section 15.4).** After the tag line, such a document is one DER SEQUENCE of an AlgorithmIdentifier and a BIT STRING, with nothing after it, whose AlgorithmIdentifier's OID is not `id-ml-dsa-87`. The reader classifies the document by that OID alone. It is a key type that this version does not define.
+- **Any other bytes after the tag line are malformed:** `id-ml-dsa-87` with parameters, with another length, or in an encoding that is not DER; any byte after the SEQUENCE; anything that is not such a SEQUENCE.
 - **Every client MUST verify ML-DSA-87.** A key type defined after this version is OPTIONAL (Section 14). Each client decides whether to verify such a type, and each server decides whether to register such a type (Section 11.7).
 - **The working key of an ML-DSA-87 identity is an ML-DSA-87 key** (Section 7). A key type defined later states its own working key types.
 
@@ -338,7 +339,7 @@ Every prekey statement, pass and message that a mailbox signs has a **signer**: 
 A signed object names its signer, and a verifier finds the signer's key by that name alone, never by trying keys.
 
 - **A prekey statement and a pass name their signer's rank on line 3 (Sections 6, 8).** Rank 0 names the identity. Any other rank names the certificate with that certificate serial.
-- **Where a verifier does not hold the certificate, the certificate travels with the signed object, as two members:** `certificate`, the certificate's statement (Section 7), and `certificate_signature`, the identity's signature over that statement, each in base64.
+- **The certificate travels with the signed object exactly where the table below says, to a server that keeps it among them, as two members:** `certificate`, the certificate's statement (Section 7), and `certificate_signature`, the identity's signature over that statement, each in base64.
 
   | Signed object | Carried in | The certificate |
   |---|---|---|
@@ -370,7 +371,7 @@ A signed object names its signer, and a verifier finds the signer's key by that 
 
 To verify the signature on a prekey statement, a pass or a message, a verifier MUST apply the following steps. The inputs are the signature, the signed bytes, the identity document of the mailbox that signed, the signer as the signed object names it (Section 5.2), the certificate where that signer is a certificate, and the verifier's clock. If any step fails, the verifier refuses the signature. A verifier MAY check in another order only where each signature gets the same result, and a refused signature the same reason.
 
-1. Check that the signature is exactly 4,627 bytes (Section 3.2).
+1. Check that the signature is exactly the length of the key's type's signatures (Section 3.2): the identity key's type, or the type of the working key on the certificate's line 6. For ML-DSA-87 that is 4,627 bytes.
 2. If the signed object names the identity, the key is the identity key, the key of the identity document. Skip to step 4.
 3. Otherwise the signer is the certificate. Check the certificate by every rule of Section 7, including the identity's signature on the certificate. Where the signed object names a rank, check that the certificate serial is that rank. Of those rules, check `valid after` ≤ now < `valid before` last. The key is the working key that the certificate certifies.
 4. Verify the signature over the signed bytes, under the key (Section 3.2).
@@ -426,11 +427,12 @@ A verifier MUST check every row of this table:
 | 3 | the certificate serial | a serial (Section 2.2) |
 | 4 | `valid after` | a time |
 | 5 | `valid before` | a time. `valid after` ≤ now < `valid before`, at the verifier's clock, in whole seconds; and `valid before` less `valid after` at most the protocol's maximum |
-| 6 | the working key | the working key's SubjectPublicKeyInfo, in base64 (Section 2.2), and of the form `mldsa87-spki` (Section 4.1) |
+| 6 | the working key | the working key's SubjectPublicKeyInfo, in base64 (Section 2.2), and of the form `mldsa87-spki` (Section 4.1); never the identity key: its bytes differ from the identity document's after line 1 |
 | | signed by | the identity key, the key of the identity document (Section 3.2) |
 
 - **A verifier checks a certificate's dates at the verifier's clock, exactly, as the last of the certificate's checks (Section 5.4, step 3).** A certificate is valid from its `valid after`, and has ended at its `valid before` (Section 2.2).
 - **A verifier refuses a certificate that runs longer than the protocol's maximum.** The protocol's maximum holds at every verifier, whatever any server serves as its own maximum (Section 15.5). A server also refuses a certificate that runs longer than the server's maximum (Section 11.7, step 6).
+- **Every certificate MUST certify a new working key, one that no certificate made before it certified.** No verifier can check this rule. The certificate's maker keeps to the rule (Section 15.5).
 - **A maker dates the start of a certificate the skew allowance before the maker makes the certificate (Section 3.4).** The maker makes the certificate run as long as the party that has the identity key chooses, up to the server's maximum (Section 11.18), and never longer than the protocol's maximum. Section 12.7 gives an example in OpenSSL.
 - **Certificate serials.**
   - The maker gives a certificate the certificate serial that the maker's own clock gives, in seconds since 1970-01-01T00:00:00Z. Where that serial is at or below the highest certificate serial that the maker knows of for the mailbox, the maker gives the certificate one above that highest serial. The highest certificate serial the maker knows of is the highest of these:
@@ -492,7 +494,7 @@ server-port    = %x31-39 *4DIGIT   ; no leading zero, at most 65535,
   base64-token     = 1*( 4( ALPHA / DIGIT / "+" ) )   ; base64 that is a token
   ```
 
-- **A server MUST refuse a value that is too long with `401 invalid_pass`, before the server hashes, parses, or verifies the value.** A value is too long when, whitespace included, the value is longer than the form a client writes with a rank of 16 digits and a signature of 4,627 bytes (Section 3.2).
+- **A server MUST refuse a value that is too long with `401 invalid_pass`, before the server hashes, parses, or verifies the value.** A value is too long when, whitespace included, the value is longer than the form a client writes with a rank of 16 digits and the longest signature of a key type that the server registers (Section 3.2), 4,627 bytes for ML-DSA-87.
 - **Lifetime.** A client signs a pass to end at most 60 minutes after signing. A server accepts a pass that has not ended and that ends at most 65 minutes after the time on the server's own clock: the pass's 60 minutes, and 5 minutes for clocks that differ.
 - **A client MAY keep a pass, and use the kept pass for its calls until the pass is about to end.** A client MUST NOT use a kept pass with more than 60 minutes left, because the client's clock has then gone back since the client signed the pass. A client MUST NOT send a kept pass to a server whose name is not the one the pass was signed for. It keeps that name beside the pass, and signs a new pass for any other server, which could otherwise replay the kept pass at the server it names.
 - **A server MAY remember a pass it has verified, by the pass's values, its signature included.** Two signatures of one pass are two passes (Section 3.2).
@@ -513,7 +515,7 @@ server-port    = %x31-39 *4DIGIT   ; no leading zero, at most 65535,
 | `certificate_revoked` | the call accepts a pass by the current certificate, the identity has revoked that certificate, and the pass's rank is not 0 (Section 11.4, rule 1); or the call brings a prekey statement under a certificate that the identity revoked |
 | `pass_expired` | at the server's clock, the pass has ended or ends more than 65 minutes ahead, or the pass's certificate has not begun or has ended |
 | `certificate_superseded` | the pass's rank is neither 0 nor the certificate serial of the certificate that the call accepts a pass by, or the certificate that the server keeps for the mailbox does not verify |
-| `invalid_pass` | there is no pass, or the pass is not this mailbox's, or the pass is not for this server, or the pass does not verify |
+| `invalid_pass` | there is no pass, or the pass is not this mailbox's, or the pass is not for this server, or the pass does not verify, a pass that names the certificate serial of the certificate that the call accepts a pass by and that another certificate of that serial signed among them |
 
 A `certificate_superseded` answer names, in `certificate_serial`, the certificate that the call should have used:
 
@@ -583,16 +585,18 @@ The sender signs the envelope with its signer (Section 5). For example, a sender
 The plaintext is, in order:
 
 1. **Line 1 is the envelope.** The sender signs the bytes of line 1, LF included.
-2. **Then the signature.** The signature is the 4,627 bytes of Section 3.2, raw, with no length and no delimiter.
+2. **Then the signature,** raw, with no length and no delimiter. The signature is exactly the length of the signer's key type's signatures (Section 3.2): 4,627 bytes for ML-DSA-87. The signer's key type is the type of the identity that the envelope carries, or, where the envelope carries a certificate, the type of the working key on the certificate's line 6 (Section 5.2). Either is the OID of the key's AlgorithmIdentifier (Section 4.1).
 3. **Then padding.** The padding runs to the end of the plaintext (Section 9.3).
 
 A sender writes the plaintext as `plaintext`:
 
 ```abnf
-plaintext     = envelope-line signature padding
-envelope-line = 1*( %x00-09 / %x0B-FF ) LF   ; the envelope (Section 9.1)
-signature     = 4627OCTET   ; Section 3.2
-padding       = *"."   ; Section 9.3
+plaintext         = envelope-line signature padding
+envelope-line     = 1*( %x00-09 / %x0B-FF ) LF   ; the envelope (Section 9.1)
+signature         = mldsa87-signature   ; the signer's key type's (Section 3.2);
+                                        ; a type defined later adds its own
+mldsa87-signature = 4627OCTET
+padding           = *"."   ; Section 9.3
 ```
 
 A reader MUST separate the parts by these rules:
@@ -600,9 +604,12 @@ A reader MUST separate the parts by these rules:
 1. **The reader verifies the signature over line 1 exactly as decrypted.** The reader reads the envelope's members from those same bytes, never from anything rebuilt.
 2. **Each part has one place, and nothing is searched for.**
    - Line 1 ends at the first LF of the plaintext.
-   - The 4,627 bytes after that LF are the signature.
-   - The reader refuses a plaintext that has no LF, or that ends before the signature's last byte.
+   - The reader reads line 1 before it takes the signature: from the envelope's `identity`, and from its `certificate` where it carries one, the reader learns the signer's key type, and so the signature's length.
+   - The bytes after that LF, exactly that many, are the signature.
+   - The reader refuses a plaintext that has no LF, or that ends before the signature's last byte. A signer's key of a type that the reader does not verify is refused as `unsupported_key_type`, never as malformed.
    - The bytes after the signature are padding, and are never parsed or shown.
+
+   Section 12.3 gives the order in which a reader makes these checks, checks 2 to 4.
 3. **One signature, one signer.** The reader verifies the signature against the identity that the envelope carries, or under the certificate that the envelope carries (Section 5.2). The verdict is the result of that verification alone.
 
 ### 9.3. Padding
@@ -917,7 +924,7 @@ The server checks:
 2. The body has `identity`, `prekey` and `prekey_signature`, both or neither of `certificate` and `certificate_signature`, and no other member → otherwise `invalid_request`, naming the member.
 3. `identity` hashes to the address and has the form `identity-document` (Section 4.1) → otherwise `identity_mismatch`.
 4. **The key's type.** The bytes after the tag line are `mldsa87-spki` → otherwise `unsupported_key_type` where they are `other-spki`, and `identity_mismatch` where they are neither (Section 4.1).
-5. **A registration never changes a registered mailbox.** When the server keeps the mailbox, the server answers the registration from the server's record of the mailbox, once steps 1 to 4 are met. The table below gives the answer. This answer comes ahead of every other refusal of this call. This answer also comes ahead of every count except the budgets that bound any call (Section 11.5).
+5. **A registration never changes a registered mailbox.** When the server keeps the mailbox, the server answers the registration from the server's record of the mailbox, once steps 1 to 4 are met, and keeps what it stored, the stored signatures included. The table below gives the answer. This answer comes ahead of every other refusal of this call. This answer also comes ahead of every count except the budgets that bound any call (Section 11.5).
 
    | The server holds | The request | Answer |
    |---|---|---|
@@ -960,7 +967,7 @@ A renewal, `PUT /v1/<A>/prekey`, carries `prekey` and `prekey_signature`, and `c
 
 The server accepts a renewal because the renewal's prekey statement is later than the current statement, and is signed by the identity or by a working key that the identity certified. The renewal needs no pass by the current signer. So a mailbox that lost its working key comes back by renewing under a new certificate. A mailbox also moves to a new certificate, its first included, by renewing.
 
-- **An identical retry.** The server answers an identical retry from the server's record of the mailbox. This answer comes ahead of every check below, and ahead of every count except the budgets that bound any call (Section 11.5). The answer is `200 {}` once the retry's pass is verified and the retry's preconditions are true (Section 11.2), or `401 certificate_revoked` while the current signer is revoked.
+- **An identical retry.** The server answers an identical retry from the server's record of the mailbox, and keeps what it stored, the stored signatures included. This answer comes ahead of every check below, and ahead of every count except the budgets that bound any call (Section 11.5). The answer is `200 {}` once the retry's pass is verified and the retry's preconditions are true (Section 11.2), or `401 certificate_revoked` while the current signer is revoked.
 - **Any other prekey statement.** The server verifies any other prekey statement as at registration (Section 11.7, steps 6 and 7). The prekey statement MUST be later than the current statement by `(c, p)` (Section 5.3). That is, the prekey statement is signed by a signer of higher rank at any prekey serial, or by the current signer at a higher prekey serial. Otherwise:
 
   | The new prekey statement is signed | Answer |
@@ -1279,16 +1286,18 @@ A client drains its mailbox: it lists (Section 11.11), fetches the message of ea
 **The checks, in this order.** Each check but check 9 names the code it refuses with. A client MUST NOT accept a message that does not clear every check.
 
 1. **Check 1, decryption.** The reader decrypts the file, in age's binary format (Section 9.4), trying every retained prekey (`decrypt_error`). A reader MUST refuse a file without exactly one native stanza as `decrypt_error`, before any key agreement. No server accepts such a file as a send (Section 11.10, step 7).
-2. **Check 2, layout.** The plaintext has the layout of Section 9.2: the envelope on line 1, then the 4,627 bytes of the signature (`malformed_message`).
+2. **Check 2, line 1.** The plaintext has an LF, which ends line 1, the envelope (`malformed_message`). Check 4 takes the signature, once the signer's key type is known (Section 9.2).
 3. **Check 3, JSON.** The envelope is one JSON object, read by Section 3.3's rules for a JSON text, the rule on types aside, and the envelope's body meets the same rules (`invalid_envelope`). Check 6 reads the types of the envelope's members. The client passes the body on unchanged.
 4. **Check 4, identity.** The sender's identity document comes from the envelope's `identity`.
    - The document is base64, and has the form of Section 4.1 (`invalid_identity`).
    - `from` MUST be the document's hash (`sender_mismatch`).
    - The reader refuses a well-formed document whose hash is `from` and whose key type the reader does not verify, as `unsupported_key_type`.
+   - The envelope carries both of `certificate` and `certificate_signature`, each a base64 string, or neither (Section 9.1). A `certificate` or `certificate_signature` of any other JSON type, or a string that is not base64, is refused as `invalid_signature`, and so is a certificate whose line 6 is not the base64 of an `spki` (Section 4.1).
+   - The reader refuses a certificate whose working key is of a type that the reader does not verify, as `unsupported_key_type`.
+   - After line 1, the plaintext holds a whole signature of the signer's key type: the identity's type, or the type of the working key on the certificate's line 6 (Section 9.2) (`malformed_message`).
 
 5. **Check 5, signature.** The signature meets all of these (`invalid_signature`):
    - the signature is over line 1 exactly as decrypted;
-   - the envelope carries both of `certificate` and `certificate_signature`, each in base64, or neither (Section 9.1);
    - the signature verifies by Section 5.4, with that identity's document and the envelope's certificate, if it carries one, as the inputs.
 6. **Check 6, envelope.** The reader checks the rest of the envelope, in this order:
 
@@ -1487,8 +1496,9 @@ Nothing is final until version 1 is declared stable. From that declaration on:
 - **Between two mailboxes, compatibility runs both ways inside a major.** A client reads what a client of an older or a newer minor sends: the envelope's new members are optional.
 - **Features outside version 1.0.** Every feature that a server offers outside version 1.0 is a capability that the server lists in the server's document (Section 11.18). A client uses such a feature of a server only where that server lists the capability. A check that a client makes at a party other than the client's server, named in the client's own configuration, is not a feature of a server, and needs no capability. `latest_version` enables no feature.
 - **`dromas-revoke-v1` stays valid permanently.** A revocation signed in advance therefore keeps working.
-- **A new identity key type is an addition inside v1.** The identity document has one form for every type (Section 4.1), so a type defined later needs no new tag. A new identity key type is optional, and a reader that does not verify it refuses its messages as `unsupported_key_type` (Section 12.3, check 4). The version that defines such a type adds with it an optional member by which a mailbox declares that its client verifies the type, so that a sender of that type writes only to a mailbox that declared it. ML-DSA-87 stays a type that every client verifies.
-- **A new prekey type is an addition inside v1 in the same way (Section 6).**
+- **A new identity key type is an addition inside v1.** The identity document has one form for every type (Section 4.1), so a type defined later needs no new tag. Such a type is OPTIONAL for clients and for servers, and ML-DSA-87 stays a type that every client verifies.
+- **The version that defines such a type adds with it an optional member, by which a mailbox declares the identity key types that its client verifies.** A mailbox declares it in its registration and its renewals, and a lookup's answer serves it beside the prekey statement (Sections 11.7 to 11.9). A mailbox whose lookup's answer has no such member verifies ML-DSA-87 alone. A sender whose identity or working key is of a type defined later writes only to a mailbox that declares that type. The declaration steers senders and the server alone: a reader accepts or refuses a message by the types its own client verifies, never by the declaration (Section 12.3, check 4).
+- **A new prekey type is an addition inside v1 (Section 6).**
 
 What version 1 fixes, and how each fixed part can grow inside version 1:
 
@@ -1497,7 +1507,7 @@ What version 1 fixes, and how each fixed part can grow inside version 1:
 | The identity document and the signed statements, byte for byte (Sections 4.1, 6, 7, 8, 10) | a new format under a new tag; a new identity or prekey key type |
 | A certificate's validity, a window checked at the verifier, whose longest is each server's own (Sections 7, 11.18) | nothing |
 | The two signer forms, their ranks, how a signed object names its signer, and the order `(c, p)` (Section 5) | nothing |
-| A signature: ML-DSA-87, pure, with the empty context string, of exactly 4,627 bytes (Section 3.2) | a new identity key type, with its own signature and its own size |
+| ML-DSA-87's signature: pure, with the empty context string, of exactly 4,627 bytes (Section 3.2) | a new identity key type, with its own signature and its own length; ML-DSA-87 stays |
 | The plaintext: the envelope, the signature, the padding (Section 9) | the envelope's optional members; `v` changes only for a breaking change |
 | JSON as Section 3.3 reads it; a byte member's one encoding; a message's ciphertext as a send's body | nothing |
 | The largest ciphertext, 16 MiB (Section 11.10) | a new version of the protocol |
@@ -1600,6 +1610,7 @@ Dromas protects a message's content from everyone but the message's recipient. D
 - **No party without the signing key turns one signature into another.** ML-DSA is designed so that such a party cannot make any new valid signature, even of bytes that the signer has signed (SUF-CMA, FIPS 204 Section 3.1), and a signature has one length (Section 3.2). A signer's own two signatures of the same bytes differ (Section 3.2), so nothing depends on a signature having one set of bytes: a message's id is the ciphertext's hash, and a send names a prekey statement by the hash of the statement alone (Section 11.10).
 - **Encryption with age to a public key authenticates nobody.** Only the signature inside makes a message the sender's. The padding after the signature is unsigned, and is never read.
 - **A malformed identity document is evidence of tampering, and so is an identity document that does not hash to the address.** A well-formed identity document of a key type that a reader does not verify is not evidence of tampering (Section 4.1).
+- **A reader refuses as `unsupported_key_type` every message from a sender of a type that its client does not verify (Section 14).** So a sender of a type defined later writes only to a mailbox that has declared that type, and the declaration has to exist before such a sender writes.
 - **A refusal blocks no sender, because the sender may not have written the message.** A forgery may be the operator framing the sender. A message under a revoked certificate may be a thief's, and the thief's signature verifies.
 
 - **A group is what each member's message says it is.** A sender can write a different `group` in each member's message, and each member sees only the message sealed to that member. No member can check another member's message. A message proves only that its sender sent it to that member.
@@ -1616,6 +1627,7 @@ Dromas protects a message's content from everyone but the message's recipient. D
 - **A revocation of certificates does not cover the identity's own signature (Section 10.2).** Refusing the identity's signature would stop no thief, because the party that has the identity key makes a certificate above any revocation just as easily. A revocation of certificates answers a stolen working key, and for that purpose needs nothing of the identity's signatures.
 - **If the identity key is lost, only a revocation record made in advance can revoke the address (Section 12.5).** Without such a record, the address stops accepting messages once its prekey ends, and the address's correspondents are told the new address out of band. Anyone who has such a record can revoke the address, and a revocation of an address is permanent.
 - **Every signature names its signer in what it signs (Section 5.2).** A prekey statement and a pass sign their signer's rank, and an envelope signed under a certificate signs that certificate. So no signature can be carried under another signer: an older prekey statement cannot stand above a sender's latest `(c, p)` under a later certificate of the same key, a signature under a revoked certificate cannot pass as one under a later certificate, and the identity's own signature never reads as a working key's.
+- **A certified key is never the identity key, and every certificate certifies a new working key (Section 7).** So a working key belongs to one certificate alone. A revocation of certificates through that certificate's serial ends every use of the key (Section 12.6), and a key stolen as a working key is never the identity, which only revoking the address answers (Section 12.4).
 - **A server counts the identity's acts apart from a working key's acts (Section 11.5).** So the holder of a stolen working key cannot stop the identity from revoking that key's certificate, or from renewing under a new certificate.
 - **A stolen working key signs messages that every reader accepts until the key's certificate ends, through any server, or until a reader sees a revocation of that certificate.**
   - A server accepts a prekey statement under a certificate that runs at most the server's maximum (Section 11.18).
@@ -1707,10 +1719,10 @@ Dromas protects a message's content from everyone but the message's recipient. D
 ### 15.10. Post-quantum
 
 - **Content is protected against harvest-now-decrypt-later, because every prekey is post-quantum.** Against a quantum computer, that protection rests on ML-KEM-768 and SHA3-256 [X-Wing].
-- **Every signature is post-quantum:** every identity key and every working key is an ML-DSA-87 key (Section 3.1).
-- **Against an active attacker, future content rests on ML-DSA-87 as well.** An attacker that can forge an ML-DSA-87 signature signs prekey statements in a mailbox's name, with an `mlkem768x25519` recipient of the attacker's own, X25519 half included, and senders encrypt to those prekey statements. The X25519 half protects only ciphertext that a passive attacker records.
-- **Every address rests on ML-DSA-87 alone, and this protocol has no recovery key.** A break of ML-DSA-87 forges every mailbox's prekey statements, passes, messages, certificates and revocations at once, so anyone can then sign as any address and revoke it. No statement can name a successor address, because that statement would be an ML-DSA-87 signature too. So a break of ML-DSA-87 re-addresses every mailbox: each owner makes an identity of another key type, and every peer learns the new address out of band, as it learned the old one (Section 15.1). Every client verifies ML-DSA-87 (Section 4.1), so a protocol without it is a new version (Section 14).
-- **Signatures and content are at different security categories.** ML-DSA-87 is at NIST's security category 5 (FIPS 204 Table 1), and ML-KEM-768 at category 3 [FIPS 203].
+- **Every signature is ML-DSA-87:** every identity key and every working key (Section 3.1). ML-DSA-87 is the signature algorithm of NSA's CNSA 2.0 suite, which names "ML-DSA-87 [FIPS204] for signing" ([CNSA2-PKIX], Section 3), and is at NIST's security category 5 (FIPS 204 Table 1).
+- **Content is encrypted with ML-KEM-768, at category 3 [FIPS 203], so this protocol as a whole makes no claim to CNSA 2.0.**
+- **Against an active attacker, future content rests on the signature too.** An attacker that can forge an ML-DSA-87 signature signs prekey statements in a mailbox's name, with an `mlkem768x25519` recipient of the attacker's own, X25519 half included, and senders encrypt to those prekey statements. The X25519 half protects only ciphertext that a passive attacker records.
+- **There is no recovery key.** A break of ML-DSA-87 means every mailbox makes a new identity, and every peer learns the new address out of band, as it learned the old one (Section 15.1). The new identity is of another key type (Section 14). Every client verifies ML-DSA-87 (Section 4.1), so a protocol without it is a new version.
 - **The TLS connections are separate.** Each TLS connection is protected as its endpoints negotiate.
 
 ## 16. Test vectors
@@ -1753,6 +1765,7 @@ Dromas protects a message's content from everyone but the message's recipient. D
 - **[ADR]** An, J. H., Dodis, Y., and T. Rabin, "On the Security of Joint Signature and Encryption", EUROCRYPT 2002, LNCS 2332, <https://cims.nyu.edu/~dodis/ps/signcrypt.pdf>.
 - **[AEP-158]** API Enhancement Proposals, "Pagination", AEP-158, <https://aep.dev/158/>.
 - **[AEP-193]** API Enhancement Proposals, "Errors", AEP-193, <https://aep.dev/193/>.
+- **[CNSA2-PKIX]** Jenkins, M., "Commercial National Security Algorithm (CNSA) Suite 2.0 Profile for Certificates and Certificate Revocation Lists", Work in Progress, Internet-Draft, draft-jenkins-cnsa2-pkix-profile-08, 2 December 2026, <https://datatracker.ietf.org/doc/html/draft-jenkins-cnsa2-pkix-profile-08>.
 - **[Davis]** Davis, D., "Defective Sign & Encrypt in S/MIME, PKCS#7, MOSS, PEM, PGP, and XML", USENIX Annual Technical Conference 2001, <https://www.usenix.org/legacy/publications/library/proceedings/usenix01/full_papers/davis/davis.pdf>.
 - **[FIPS 203]** National Institute of Standards and Technology, "Module-Lattice-Based Key-Encapsulation Mechanism Standard", FIPS PUB 203, DOI 10.6028/NIST.FIPS.203, August 2024, <https://csrc.nist.gov/pubs/fips/203/final>.
 - **[RFC 5958]** Turner, S., "Asymmetric Key Packages", RFC 5958, DOI 10.17487/RFC5958, August 2010, <https://www.rfc-editor.org/info/rfc5958/>.
@@ -1818,12 +1831,13 @@ implementation-text        = 1*128%x21-7E
 IPv6address                = <IPv6address, see [RFC 3986], Section 3.2.2>
 lowhexdig                  = DIGIT / %x61-66   ; HEXDIG in lowercase
 message-id                 = 64lowhexdig
+mldsa87-signature          = 4627OCTET
 mldsa87-spki               = %x30.82.0A.32.30.0B.06.09.60.86.48.01.65.03.04.03.13
                              %x03.82.0A.21.00 2592OCTET
 msg-id                     = 8lowhexdig "-" 4lowhexdig "-" 4lowhexdig "-" 4lowhexdig "-"
                              12lowhexdig   ; the UUID of [RFC 9562], Section 4, in lowercase
 not-after-param            = "not_after" BWS "=" BWS DQUOTE time DQUOTE
-other-spki                 = <a SubjectPublicKeyInfo of another algorithm, in DER, see [RFC 5280], Section 4.1.2.7>
+other-spki                 = <a DER SEQUENCE of an AlgorithmIdentifier and a BIT STRING whose OID is not id-ml-dsa-87, see [RFC 5280], Section 4.1.2.7>
 OWS                        = <OWS, see [RFC 9110], Section 5.6.3>
 padding                    = *"."   ; Section 9.3
 pass-authorization         = %s"dromas-pass" SP
@@ -1852,7 +1866,8 @@ server-host                = dns-name / "[" IPv6address "]"   ; in lowercase
 server-name                = server-host [ ":" server-port ]
 server-port                = %x31-39 *4DIGIT   ; no leading zero, at most 65535,
                                                ; and neither 80 nor 443
-signature                  = 4627OCTET   ; Section 3.2
+signature                  = mldsa87-signature   ; the signer's key type's (Section 3.2);
+                                                 ; a type defined later adds its own
 signature-param            = "signature" BWS "=" BWS
                              ( base64-token / DQUOTE base64-nonempty DQUOTE )
 spki                       = mldsa87-spki / other-spki
