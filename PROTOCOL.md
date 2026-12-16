@@ -1412,7 +1412,7 @@ If the revocation of a mailbox's certificates covers the certificate that the ma
 
 ### 12.7. A mailbox whose identity is kept elsewhere
 
-A mailbox whose identity is kept elsewhere signs under certificates. The identity holder makes the mailbox's certificates and revocations. The mailbox keeps its working keys, prekeys, and state.
+A mailbox whose identity is kept elsewhere signs under certificates. The identity holder signs the mailbox's certificates and makes its revocations. The mailbox keeps its working keys, prekeys, and state.
 
 - **The mailbox makes and keeps each working key.** The identity holder signs only the certificate's statement. The steps run in this order:
   1. The mailbox writes the certificate's statement (Section 7) for the working key's public half, and gives it to the identity holder. The certificate serial is one above the highest certificate serial the mailbox knows of for itself (Section 7). The certificate begins the skew allowance before the mailbox's clock, and runs no longer than the server's maximum (Section 11.18).
