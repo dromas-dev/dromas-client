@@ -274,7 +274,7 @@ dr_cert(){ # <certificate statement> <its signature> <identity document> <addres
 dr_signed(){ # <address> <identity document> <signature> <signed bytes> <certificate> <its signature> [at] → the rank of the signer, by PROTOCOL.md §5.4: 0 for the identity's own key where neither certificate file holds anything, or else the serial of that certificate (dr_cert), valid at the time given (now, without one): begun and not ended, checked last of its rules, and its working key's signature. The signature is exactly 4,627 bytes, refused before anything else is checked. 1 otherwise; 2 when all that fails is that the certificate has ended, 3 that it has not begun; 4 for a certificate of a working key of a type this script does not verify. Whether the address's revocation of certificates covers that signer is dr_certrevoked's, and whether a rank the signed object names is this one, its caller's
   local r n a b t=${7:-$(dr_now)}
   { [ -s "$5" ]; r=$?; [ -s "$6" ]; [ $? = $r ]; } || return 1      # a certificate travels with the identity's signature over it, or neither does
-  [ "$(wc -c < "$3")" -eq 4627 ] || return 1      # step 1: the length of the key type's signatures, ML-DSA-87's for either signer
+  [ "$(wc -c < "$3")" -eq 4627 ] || return 1      # step 1: the length of the key type's signatures, ML-DSA-87's for either signer, before the certificate is read
   if [ ! -s "$5" ]; then tail -c +11 "$2" > "$DR/key.spki" && dr_verify "$DR/key.spki" "$4" "$3" && echo 0; return; fi      # step 2: the identity's own key, the document's after its tag line
   r=$(dr_cert "$5" "$6" "$2" "$1") || return; read -r n a b <<< "$r"      # step 3
   [ "$a" -le "$t" ] || return 3; [ "$t" -lt "$b" ] || return 2
@@ -297,9 +297,7 @@ dr_bech32(){ # <string> → its human-readable part, only for a Bech32 string (B
   printf '%s\n' "$h"
 }
 dr_prekeycheck(){ # <statement> <signature> <address> <identity document> <certificate> <its signature> → "<serial> <age recipient> <not_after as Unix time> <its signer's rank>" only for six LF-ended lines naming that address and its signer's rank, signed by its identity, with no certificate beside it, or by a working key under the certificate beside it, which its identity made at that rank (dr_signed), holding a key age will encrypt to; otherwise the reason, and 1. Whether the address's identity has revoked that signer is the caller's (dr_certrevoked). 2, with the reason, for one good in every other way whose key is a well-formed age recipient of a type this script cannot encrypt to: its Bech32 human-readable part begins age and is not the hybrid's age1pq, X25519's age among them. Nothing is wrong with such a statement (PROTOCOL.md §6), so its key's type is the last thing checked
-  local p=$1 B=$3 s k na c L r
-  r=$(sed -n 3p "$p")      # the signer, named by line 3, never found by trying keys (PROTOCOL.md §5.2): 0, the identity, with no certificate beside it, or the serial of the certificate beside it, compared as text, so no other form of that number passes. The whole file's form is held below
-  if [ -s "$5" ] || [ -s "$6" ]; then [ "$r" != 0 ] && [ "$r" = "$(sed -n 3p "$5")" ]; else [ "$r" = 0 ]; fi || { echo "$B's prekey statement names a rank that is not its signer's"; return 1; }
+  local p=$1 B=$3 s k na c L
   c=$(dr_signed "$B" "$4" "$2" "$p" "$5" "$6"); case $? in 0) ;;
     2) echo "$B's prekey: the certificate the prekey is signed under has ended"; return 1 ;;
     3) echo "$B's prekey: the certificate the prekey is signed under has not begun, by the clock that checked it"; return 1 ;;
@@ -308,7 +306,7 @@ dr_prekeycheck(){ # <statement> <signature> <address> <identity document> <certi
   mapfile -t L < "$p"
   [ "$(printf '%s\n' "${L[@]}" | sha256sum)" = "$(sha256sum < "$p")" ] && [ ${#L[@]} -eq 6 ] && [ "${L[0]}" = dromas-prekey-v1 ] && [ "${L[1]}" = "$B" ] ||      # the file against itself rebuilt from its lines: every line ends in LF, and nothing is in it that a shell variable drops (a NUL)
     { echo "the prekey statement is not $B's: six lines, each ending in LF"; return 1; }
-  [ "${L[2]}" = "$c" ] || { echo "$B's prekey statement names a rank that is not its signer's"; return 1; }
+  [ "${L[2]}" = "$c" ] || { echo "$B's prekey statement names a rank that is not its signer's"; return 1; }      # its signer, compared as text with the rank dr_signed found, so no other form of that number passes: 0 with no certificate beside it, or that certificate's serial (PROTOCOL.md §5.2)
   s=${L[3]}; [[ $s =~ ^[1-9][0-9]{0,15}$ ]] && [ "$s" -le 9007199254740991 ] || { echo "$B's prekey serial is malformed"; return 1; }      # from 1 to 2^53 - 1, as every serial is written
   na=$(dr_time "${L[5]}") || { echo "$B's prekey has no valid not_after"; return 1; }
   k=${L[4]}
@@ -648,8 +646,7 @@ dr_open(){ # <me> <message stem> → "<the sender's address> <its signer's rank>
   esac
   A=$(dr_address "$m.doc")      # the sender: the hash of the identity document the envelope carries. The document proves itself, and the signature must now verify under it
   jq -e --arg a "$A" '.from == $a' "$m.P" > /dev/null 2>&1 || { echo "sender_mismatch: the envelope's from is not the address of the identity it carries"; return 1; }
-  jq -e '[.certificate, .certificate_signature] | map(. == null) | .[0] == .[1]' "$m.P" > /dev/null 2>&1 && dr_bytes "$m.P" certificate "$m.cert" && dr_bytes "$m.P" certificate_signature "$m.csig" ||
-    { echo "invalid_signature: the envelope's certificate and certificate_signature are not both base64, or are not both there"; return 1; }
+  dr_bytes "$m.P" certificate "$m.cert" && dr_bytes "$m.P" certificate_signature "$m.csig" || { echo "invalid_signature: the envelope's certificate or certificate_signature is not base64"; return 1; }      # the two come together, or neither does, which dr_signed holds
   if [ -s "$m.cert" ]; then dr_certkey "$m.cert"; case $? in 0) ;;      # the working key's type, before the signature is taken
     4) echo "unsupported_key_type: the sender's working key is of a key type this client does not verify"; return 1 ;;
     *) echo "invalid_signature: the envelope's certificate does not name a working key on its line 6"; return 1 ;;
