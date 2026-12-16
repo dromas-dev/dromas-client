@@ -9,10 +9,12 @@ info:
     and headers. This file is normative for those shapes.
 
     `PROTOCOL.md` in this repository specifies what each one means and every
-    check, and the byte formats this file carries opaque (identity documents,
-    certificates, prekey statements, passes, signatures and age files) are
-    its. A client built from this file alone checks nothing: build to
-    `PROTOCOL.md`.
+    check. This file gives each byte format (identity documents,
+    certificates, prekey statements, passes, signatures and age files) as
+    bytes or base64 alone, at most with a bound on its length: the format,
+    a signature's length among it, is `PROTOCOL.md`'s, and so is the
+    refusal of a value that breaks it. A client built from this file alone
+    checks nothing: build to `PROTOCOL.md`.
 
     No server publishes this file. `api/apitest` holds servers to it.
 
@@ -2157,10 +2159,8 @@ components:
       contentEncoding: base64
       pattern: '^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$'
     Signature:
-      description: An ML-DSA-87 signature, exactly 4,627 bytes, as standard base64 in its one encoding, 6,172 characters (`PROTOCOL.md` §3.2, §2.2).
+      description: An ML-DSA-87 signature, 4,627 bytes (`PROTOCOL.md` §3.2), in base64. A signature of another length is refused by the checks of `PROTOCOL.md` §5.4, step 1, with the call's own code.
       $ref: '#/components/schemas/Bytes'
-      minLength: 6172
-      maxLength: 6172
     Empty:
       description: '`{}`.'
       type: object
@@ -2205,9 +2205,10 @@ components:
         certificate_signature:
           $ref: '#/components/schemas/CertificateSignature'
     Certificate:
-      description: The certificate of the working key that signed the prekey statement beside it, where its rank is not 0 (`PROTOCOL.md` §5.2, §7).
+      description: The certificate's statement, for the working key that signed the prekey statement beside it, where its rank is not 0 (`PROTOCOL.md` §5.2, §7). A statement is at most 3,630 bytes, with a serial of 16 digits, so at most 4,840 characters of base64.
       anyOf:
         - $ref: '#/components/schemas/Bytes'
+          maxLength: 4840
         - type: 'null'
     CertificateSignature:
       description: The identity's signature over `certificate` (`PROTOCOL.md` §7).
