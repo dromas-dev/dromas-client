@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,13 +28,19 @@ import (
 // top is the highest serial there is, 2^53 - 1.
 const top = 9007199254740991
 
-// revocation is mailbox b's revocation record, made with ssh-keygen as the Go
-// client's revocation make makes one: the script makes none. Its signature is
-// left in $W/<name>.rev.sig.
+// revocation is mailbox b's revocation record, signed by its identity as the
+// Go client's revocation make signs one: the script makes none. Its signature
+// is left in $W/<name>.rev.sig.
 func (b *shMailbox) revocation(name string) []byte {
 	b.w.t.Helper()
-	return []byte(b.must(`a=$(cat "$DR/address"); printf 'dromas-revoke-v1\n%s\n' "$a" | ssh-keygen -q -Y sign -n "dromas-revoke-v1:$a" -f "$DR/identity" > "$W/` + name + `.rev.sig" &&
-jq -cn --arg i "$(dr_b64 "$DR/identity.doc")" --arg s "$(dr_b64 "$W/` + name + `.rev.sig")" '{type:"revocation_record", identity:$i, revocation_signature:$s}'`))
+	sig := b.sign(protocol.RevocationStatement(b.addr))
+	writeFile(b.w.t, filepath.Join(b.w.work, name+".rev.sig"), sig)
+	typ := protocol.RecordType
+	rec, err := json.Marshal(protocol.Revocations{Type: &typ, Identity: []byte(b.read("identity.doc")), Revocation: sig})
+	if err != nil {
+		b.w.t.Fatal(err)
+	}
+	return append(rec, '\n')
 }
 
 // revoke publishes b's revocation at its server, as the Go client's
@@ -45,15 +52,31 @@ func (b *shMailbox) revoke() {
 	b.must(`dr_api PUT "/v1/$(cat "$DR/address")/revocation" ` + rec + ` > /dev/null && cp "$W/own.rev.sig" "$DR/revoked.sig"`)
 }
 
-// certs is a revocation of b's certificates through serial, signed with the
-// key file signer, and its record, made with ssh-keygen: the script applies
-// one and makes none. The statement and signature are $W/<name>.certs and
-// .sig, the record $W/<name>.json.
-func (b *shMailbox) certs(name string, serial uint64, signer string) string {
+// certs is a revocation of b's certificates through serial, signed by s, and
+// its record: the script applies one and makes none. The statement and
+// signature are $W/<name>.certs and .sig, the record $W/<name>.json.
+func (b *shMailbox) certs(name string, serial uint64, s signer) string {
 	b.w.t.Helper()
-	b.must(fmt.Sprintf(`a=$(cat "$DR/address"); printf 'dromas-revoke-certs-v1\n%%s\n%%s\n' "$a" %d > "$W/%[2]s.certs"; ssh-keygen -q -Y sign -n "dromas-revoke-certs-v1:$a" -f %[3]s < "$W/%[2]s.certs" > "$W/%[2]s.sig"
-jq -cn --arg i "$(dr_b64 "$DR/identity.doc")" --arg l "$(dr_b64 "$W/%[2]s.certs")" --arg g "$(dr_b64 "$W/%[2]s.sig")" '{identity:$i, revoked_certificates:$l, revoked_certificates_signature:$g}' > "$W/%[2]s.json"`, serial, name, signer))
-	return filepath.Join(b.w.work, name+".json")
+	st := fmt.Appendf(nil, "%s\n%s\n%d\n", protocol.RevokedCertsTag, b.addr, serial)
+	sig := b.w.signWith(s, st)
+	rec, err := json.Marshal(protocol.Revocations{Identity: []byte(b.read("identity.doc")), RevokedCertificates: st, RevokedCertificatesSignature: sig})
+	if err != nil {
+		b.w.t.Fatal(err)
+	}
+	stem := filepath.Join(b.w.work, name)
+	writeFile(b.w.t, stem+".certs", st)
+	writeFile(b.w.t, stem+".sig", sig)
+	writeFile(b.w.t, stem+".json", rec)
+	return stem + ".json"
+}
+
+// working is the Go mailbox b's working key of number n, as its files keep
+// it: work/<n>, and its certificate, work/<n>.cert and work/<n>.cert.sig.
+func (b *shMailbox) working(n uint64) signer {
+	b.w.t.Helper()
+	s := b.w.keyIn(b.file(fmt.Sprintf("work/%d", n)))
+	s.cert, s.csig = []byte(b.read(fmt.Sprintf("work/%d.cert", n))), []byte(b.read(fmt.Sprintf("work/%d.cert.sig", n)))
+	return s
 }
 
 // saysRevoked answers every read of mailbox b 410 mailbox_revoked, carrying record, or
@@ -143,13 +166,6 @@ func TestScriptTakesARevocationOnItsProofAlone(t *testing.T) {
 	va := strings.TrimSpace(mustReadString(t, filepath.Join(vectors, "a", "address")))
 	vdoc := abs(t, filepath.Join(vectors, "a", "identity.doc"))
 	sigs := []string{"a/revoke.sig"}
-	if p256() {
-		if r := ra.sh(fmt.Sprintf("dr_revcheck %s %s %s", strings.TrimSpace(mustReadString(t, filepath.Join(vectors, "c", "address"))), abs(t, filepath.Join(vectors, "c", "identity.doc")), abs(t, filepath.Join(vectors, "c", "revoke.sig")))); r.rc != 0 {
-			t.Errorf("c/revoke.sig, by a P-256 identity, is not taken: %v", r)
-		}
-	} else {
-		t.Log("this ssh-keygen reads no P-256 key (OpenSSH built without OpenSSL), so c/revoke.sig is not tried: a known variance (PROTOCOL.md Appendix A)")
-	}
 	for _, v := range sigs {
 		if r := ra.sh(fmt.Sprintf("dr_revcheck %s %s %s", va, vdoc, abs(t, filepath.Join(vectors, v)))); r.rc != 0 {
 			t.Errorf("vector %s is not taken as A's revocation: %v", v, r)
@@ -180,9 +196,13 @@ func TestScriptTakesARevocationOnItsProofAlone(t *testing.T) {
 	// RB's identity made: good under its certificate, and no revocation. (That
 	// the server refuses it is dromas-server's to test.)
 	wk := filepath.Join(w.work, "wk.json")
-	rb.must(fmt.Sprintf(`printf 'dromas-revoke-v1\n%%s\n' %[1]s | ssh-keygen -q -Y sign -n dromas-revoke-v1:%[1]s -f %[2]s > "$W/wk.sig"
-dr_signed %[1]s "$DR/identity.doc" dromas-revoke-v1:%[1]s "$W/wk.sig" <(printf 'dromas-revoke-v1\n%%s\n' %[1]s) > /dev/null
-jq -cn --arg i "$(dr_b64 "$DR/identity.doc")" --arg s "$(dr_b64 "$W/wk.sig")" '{identity:$i, revocation_signature:$s}' > %[3]s`, rb.addr, w.certify(rb, rb.num()+1), wk))
+	work := w.certify(rb, rb.num()+1)
+	writeFile(t, filepath.Join(w.work, "wk.txt"), protocol.RevocationStatement(rb.addr))
+	writeFile(t, filepath.Join(w.work, "wk.sig"), w.signWith(work, protocol.RevocationStatement(rb.addr)))
+	writeFile(t, filepath.Join(w.work, "wk.cert"), work.cert)
+	writeFile(t, filepath.Join(w.work, "wk.cert.sig"), work.csig)
+	rb.must(fmt.Sprintf(`dr_signed %[1]s "$DR/identity.doc" "$W/wk.sig" "$W/wk.txt" "$W/wk.cert" "$W/wk.cert.sig" > /dev/null
+jq -cn --arg i "$(dr_b64 "$DR/identity.doc")" --arg s "$(dr_b64 "$W/wk.sig")" '{identity:$i, revocation_signature:$s}' > %[2]s`, rb.addr, wk))
 	if r := rb.sh("dr_record " + wk); r.rc == 0 {
 		t.Errorf("a working key's signature is read as a record: %v", r)
 	}
@@ -232,7 +252,7 @@ jq -cn --arg i "$(dr_b64 "$DR/identity.doc")" --arg s "$(dr_b64 "$W/wk.sig")" '{
 	// The operator then hides the revocation, and delivers a message that
 	// sender's identity signed, which still verifies.
 	late := rd.line(ra.addr, "00000000-0000-4000-8000-00000000d001", "signed with a key that still verifies", 0)
-	w.inject(ra, "", late, rd.sign(ra.addr, late))
+	w.inject(ra, "", late, rd.sign(late))
 	forge.Hides(t, w.srv)
 	if d := ra.recv(); len(d.messages) != 0 || d.refused("sender_revoked") != 1 {
 		t.Errorf("a kept revocation against a server that hides it: %v", d)
@@ -390,15 +410,19 @@ func TestScriptAfterAWorkingKeyIsTaken(t *testing.T) {
 	// CB's working key is taken. With it the thief signs a pass, and
 	// publishes a prekey of the operator's under CB's certificate, at the
 	// highest serial there is.
-	taken := filepath.Join(w.work, "taken")
-	writeFile(t, taken, []byte(cb.read(fmt.Sprintf("work/%d", n1))))
-	writeFile(t, taken+"-cert.pub", []byte(cb.read(fmt.Sprintf("work/%d-cert.pub", n1))))
-	thiefs := w.statement(cb, top, op.recipient(), notAfter(), taken+"-cert.pub")
-	body, _ := json.Marshal(protocol.PrekeyRequest{Prekey: thiefs.st, PrekeySignature: thiefs.sig})
+	taken := cb.working(n1)
+	thiefs := w.statement(cb, top, op.recipient(), notAfter(), taken)
+	body, _ := json.Marshal(protocol.PrekeyRequest{Prekey: thiefs.st, PrekeySignature: thiefs.sig, Certificate: thiefs.cert, CertificateSignature: thiefs.csig})
 	writeFile(t, filepath.Join(w.work, "top.json"), body)
-	ca.must(fmt.Sprintf(`A=%s; na=$(jq -nr --argjson t "$(dr_now)" '$t + 600 | todate')
-printf 'dromas-pass-v1\n%%s\n%%s\n%%s\n' "$A" "$(dr_server "$SRV")" "$na" | ssh-keygen -q -Y sign -n "dromas-pass-v1:$A" -f %s > "$W/thief.sig" &&
-dr_api PUT "/v1/$A/prekey" "$W/top.json" -H "Authorization: dromas-pass address=\"$A\", not_after=\"$na\", signature=\"$(dr_b64 "$W/thief.sig")\"" > /dev/null`, cb.addr, taken+"-cert.pub"))
+	u, err := url.Parse(w.srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass, _, err := protocol.NewPass(taken.key, cb.addr, n1, protocol.ServerName(u.Host), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca.must(fmt.Sprintf(`dr_api PUT "/v1/%s/prekey" "$W/top.json" -H %q > /dev/null`, cb.addr, "Authorization: "+pass))
 	if p, c := w.served(cb); p != top || c != n1 {
 		t.Fatalf("the thief's prekey was not taken: %d under %d", p, c)
 	}
@@ -434,8 +458,8 @@ dr_api PUT "/v1/$A/prekey" "$W/top.json" -H "Authorization: dromas-pass address=
 		t.Errorf("what CB reads after its renewal: %q, %+v, %v", bodies, res.Refused, err)
 	}
 	thief := func(to *shMailbox, msgID, body string) {
-		l := envelope(t, cb.addr, to.addr, []byte(cb.read("identity.doc")), msgID, body, 0)
-		w.inject(to, "", l, w.signWith(taken+"-cert.pub", to.addr, l))
+		l := under(t, cb.addr, to.addr, []byte(cb.read("identity.doc")), taken, msgID, body)
+		w.inject(to, "", l, w.signWith(taken, l))
 	}
 	thief(ca, "00000000-0000-4000-8000-00000000c001", "signed by the thief, before the revocation")
 	if d := ca.recv(); !slices.Equal(d.bodies(), []string{"signed by the thief, before the revocation"}) {
@@ -446,7 +470,7 @@ dr_api PUT "/v1/$A/prekey" "$W/top.json" -H "Authorization: dromas-pass address=
 	// identity's, through every certificate before the new one, is published
 	// with no pass. (What the server takes of either is dromas-server's to
 	// test.)
-	cb.certs("CBw", n1, cb.file(fmt.Sprintf("work/%d-cert.pub", n2)))
+	cb.certs("CBw", n1, cb.working(n2))
 	if r := ca.sh(fmt.Sprintf(`dr_certscheck %s %s "$W/CBw.certs" "$W/CBw.sig"`, cb.addr, cb.file("identity.doc"))); r.rc == 0 {
 		t.Errorf("a revocation of certificates the working key signed is taken: %v", r)
 	}
@@ -492,7 +516,7 @@ dr_api PUT "/v1/$A/prekey" "$W/top.json" -H "Authorization: dromas-pass address=
 	if _, err := g.Send(ctx, ca.addr, "another, for a second lookup"); err != nil {
 		t.Fatal(err)
 	}
-	w.showingRevocations(cb, mustRead(t, cb.certs("CB1", n1-1, cb.file("identity"))))
+	w.showingRevocations(cb, mustRead(t, cb.certs("CB1", n1-1, cb.identity())))
 	if d := ca.recv(); len(d.messages) != 1 || ca.keptCerts(cb.addr) != string(certs.Statement()) {
 		t.Errorf("a lower revocation replaced a higher one: %v", d)
 	}
@@ -535,7 +559,7 @@ func TestScriptGoesOnPastARevocationOfItsCertificates(t *testing.T) {
 	w := newWorld(t)
 	ca, cd := w.mailbox(), w.mailbox()
 	cd.mustSend(ca, "signed by CD's identity before the revocation")
-	w.publish(cd.addr, cd.certs("CD-certs", uint64(time.Now().Unix())-1, cd.file("identity")))
+	w.publish(cd.addr, cd.certs("CD-certs", uint64(time.Now().Unix())-1, cd.identity()))
 	if d := cd.recv(); d.rc != 0 {
 		t.Errorf("a drain once its certificates are revoked: %v", d)
 	}
@@ -594,7 +618,7 @@ func TestScriptStopsAtAKeptRevocationThatDoesNotVerify(t *testing.T) {
 	w := newWorld(t)
 	ca, cb := w.mailbox(), w.mailbox()
 	ca.mustSend(cb, "pins CB")
-	writeFile(t, ca.file("peers/"+cb.addr.String()+"/revoked-certs.json"), mustRead(t, cb.certs("CB-not-its-own", 1, ca.file("identity"))))
+	writeFile(t, ca.file("peers/"+cb.addr.String()+"/revoked-certs.json"), mustRead(t, cb.certs("CB-not-its-own", 1, ca.identity())))
 	n := w.posts(cb.addr)
 	if r := ca.send(cb.addr.String(), "not past a revocation that does not verify"); r.rc == 0 || !strings.Contains(r.err, "does not verify") || w.posts(cb.addr) != n || !ca.bare() {
 		t.Errorf("a send: %v", r)
@@ -657,7 +681,7 @@ func TestScriptAsksBeforeItPosts(t *testing.T) {
 	}
 	peer := "peers/" + sb.addr.String() + "/"
 	w.reading(sb.addr, func(br *protocol.MailboxResponse) {
-		br.Prekey, br.PrekeySignature, br.RevokedCertificates, br.RevokedCertificatesSignature = old.st, old.sig, nil, nil
+		br.Prekey, br.PrekeySignature, br.Certificate, br.CertificateSignature, br.RevokedCertificates, br.RevokedCertificatesSignature = old.st, old.sig, old.cert, old.csig, nil, nil
 	})
 	sc.send(sb.addr.String(), "sealed to the old prekey")
 	if q := w.lastQuery(sb); q != hashQuery(old) || sc.read(peer+"rank") != fmt.Sprintln(n1) || sc.has(peer+"revoked-certs.json") {
@@ -680,7 +704,7 @@ func TestScriptAsksBeforeItPosts(t *testing.T) {
 		t.Errorf("SD's lookup: %q", out)
 	}
 	w.reading(sb.addr, func(br *protocol.MailboxResponse) {
-		br.Prekey, br.PrekeySignature, br.RevokedCertificates, br.RevokedCertificatesSignature = old.st, old.sig, nil, nil
+		br.Prekey, br.PrekeySignature, br.Certificate, br.CertificateSignature, br.RevokedCertificates, br.RevokedCertificatesSignature = old.st, old.sig, old.cert, old.csig, nil, nil
 	})
 	n = w.posts(sb.addr)
 	if r := sd.send(sb.addr.String(), "never sealed either"); r.rc == 0 || !strings.Contains(r.err, "signed under a certificate its identity has revoked") || w.posts(sb.addr) != n {

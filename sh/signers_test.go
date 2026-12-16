@@ -144,7 +144,7 @@ func TestTheScriptTakesTheIdentityPastARevocationOfCertificates(t *testing.T) {
 		t.Fatal(err)
 	}
 	line := envelope(t, gb.addr, s.addr, []byte(gb.read("identity.doc")), "00000000-0000-4000-8000-0000000000e1", "by the identity", 0)
-	w.inject(s, "", line, w.signWith(gb.file("identity"), s.addr, line))
+	w.inject(s, "", line, w.signWith(gb.identity(), line))
 	if d := s.recv(); d.rc != 0 || !slices.Equal(d.bodies(), []string{"by the identity"}) || d.refused("certificate_revoked") != 1 || !s.has("peers/"+gb.addr.String()+"/revoked-certs.json") {
 		t.Errorf("the identity's message and one under a revoked certificate: %v", d)
 	}
