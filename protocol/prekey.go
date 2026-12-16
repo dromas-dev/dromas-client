@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"filippo.io/age"
-	"golang.org/x/crypto/ssh"
 )
 
 const (
@@ -241,30 +240,65 @@ func bech32HRP(s string) (string, bool) {
 }
 
 // VerifyPrekey verifies a prekey statement of the mailbox whose identity is id,
-// at now, and parses it. The signature must be by that identity or a working
-// key it certified, under a certificate valid at now, in id's prekey
-// namespace, and the statement must name id's own address and the rank of the
-// signer that signed it (PROTOCOL.md §6): SSHSIG signs no signing key, so that
-// line is what ties the signature to its signer's rank. It returns the
-// signer too: holding it to the highest it has seen, and to any revocation of certificates,
-// is the caller's. The key's type is checked last, so ErrPrekeyType is a
-// statement good in every other way, and comes with the statement and its
-// signer, for a caller to hold to its own rules first.
-func VerifyPrekey(id *Identity, statement, signature []byte, now time.Time) (*Prekey, *Signer, error) {
-	return verifyPrekey(id, statement, signature, func(key ssh.PublicKey) (*Certificate, error) { return CheckCertificate(id, key, now) })
+// at now, and parses it. Its signer is the one its line 3 names (PROTOCOL.md
+// §5.2): the identity at rank 0, with no certificate beside the statement, and
+// otherwise the certificate beside it, certificate and certificateSignature,
+// whose serial is that rank, checked by every rule of §7 at now. The signature
+// must verify under that signer's key, and the statement must name id's own
+// address. It returns the signer too: holding it to the highest it has seen,
+// and to any revocation of certificates, is the caller's. The key's type is
+// checked last, so ErrPrekeyType is a statement good in every other way, and
+// comes with the statement and its signer, for a caller to hold to its own
+// rules first.
+func VerifyPrekey(id *Identity, statement, signature, certificate, certificateSignature []byte, now time.Time) (*Prekey, *Signer, error) {
+	return verifyPrekey(id, statement, signature, certificate, certificateSignature, &now)
 }
 
-// verifyPrekey is VerifyPrekey with the certificate held to check.
-func verifyPrekey(id *Identity, statement, signature []byte, check func(ssh.PublicKey) (*Certificate, error)) (*Prekey, *Signer, error) {
-	signer, err := verifySigned(id, statement, signature, PrekeyNamespace(id.Address()), check)
+// VerifyPrekeyRecord verifies a prekey statement as VerifyPrekey does, by
+// every rule but its certificate's dates (CheckCertificateRecord). It answers
+// whether the identity made or certified the key that signed the statement,
+// and where it stands, which is what a mailbox asks of its own record
+// (PROTOCOL.md §12.4): a mailbox that was away for longer than a certificate
+// lasts still has to read its serial to publish the next one. Nobody judging
+// another mailbox's prekey uses it.
+func VerifyPrekeyRecord(id *Identity, statement, signature, certificate, certificateSignature []byte) (*Prekey, *Signer, error) {
+	return verifyPrekey(id, statement, signature, certificate, certificateSignature, nil)
+}
+
+// errRankSigner is a prekey statement whose rank is not its signer's: a rank
+// of 0 with a certificate beside it, another with none, or a certificate whose
+// serial is not the rank.
+var errRankSigner = errors.New("the prekey statement names a rank that is not its signer's")
+
+// verifyPrekey is VerifyPrekey, its certificate's dates checked at now where
+// now is not nil.
+func verifyPrekey(id *Identity, statement, signature, certificate, certificateSignature []byte, now *time.Time) (*Prekey, *Signer, error) {
+	rank, ranked := statementRank(statement)
+	if ranked && (rank == 0) != (len(certificate) == 0 && len(certificateSignature) == 0) {
+		return nil, nil, errRankSigner
+	}
+	signer, err := verifySigned(id, statement, signature, certificate, certificateSignature, func(stmt, sig []byte) (*Certificate, error) {
+		c, err := CheckCertificateRecord(id, stmt, sig)
+		if err != nil {
+			return nil, err
+		}
+		if !ranked || c.Serial() != rank {
+			return nil, errRankSigner
+		}
+		if now != nil {
+			return c, c.ValidAt(*now)
+		}
+		return c, nil
+	})
 	switch {
-	case errors.Is(err, ErrCertificateTime):
+	case errors.Is(err, ErrCertificateNotBegun):
 		// Its own words, and still the error it was to errors.Is: a caller
 		// says whose clock judged it.
-		if errors.Is(err, ErrCertificateNotBegun) {
-			return nil, nil, &worded{"the certificate the prekey is signed under has not begun", ErrCertificateNotBegun}
-		}
+		return nil, nil, &worded{"the certificate the prekey is signed under has not begun", ErrCertificateNotBegun}
+	case errors.Is(err, ErrCertificateEnded):
 		return nil, nil, &worded{"the certificate the prekey is signed under has ended", ErrCertificateEnded}
+	case errors.Is(err, errRankSigner):
+		return nil, nil, err
 	case err != nil:
 		return nil, nil, errors.New("the prekey is not signed by its identity or a working key its identity certified")
 	}
@@ -276,7 +310,7 @@ func verifyPrekey(id *Identity, statement, signature []byte, check func(ssh.Publ
 		return nil, nil, errors.New("the prekey statement names another mailbox")
 	}
 	if p.Rank != signer.Rank() {
-		return nil, nil, errors.New("the prekey statement names a rank that is not its signer's")
+		return nil, nil, errRankSigner
 	}
 	if err := checkRecipient(p); errors.Is(err, ErrPrekeyType) {
 		return p, signer, err
@@ -286,22 +320,24 @@ func verifyPrekey(id *Identity, statement, signature []byte, check func(ssh.Publ
 	return p, signer, nil
 }
 
-// VerifyPrekeyRecord verifies a prekey statement as VerifyPrekey does, by
-// every rule but its certificate's dates (CheckCertificateRecord). It answers
-// whether the identity made or certified the key that signed the statement,
-// and where it stands, which is what a mailbox asks of its own record
-// (PROTOCOL.md §12.4): a mailbox that was away for longer than a certificate
-// lasts, or whose record its server took under a rule since changed, still
-// has to read its serial to publish the next one. Nobody judging another
-// mailbox's prekey uses it.
-func VerifyPrekeyRecord(id *Identity, statement, signature []byte) (*Prekey, *Signer, error) {
-	return verifyPrekey(id, statement, signature, func(key ssh.PublicKey) (*Certificate, error) { return CheckCertificateRecord(id, key) })
+// statementRank reads line 3 of a prekey statement, its rank, by the form of
+// lines 1 to 3 alone, or reports false.
+func statementRank(statement []byte) (uint64, bool) {
+	lines := strings.SplitN(string(statement), "\n", 4)
+	if len(lines) < 4 || lines[0] != PrekeyTag {
+		return 0, false
+	}
+	if lines[2] == "0" {
+		return 0, true
+	}
+	return parseSerial([]byte(lines[2]))
 }
 
 // Order is where a prekey statement would stand in its mailbox's order
-// (PROTOCOL.md §5): its signer's rank, 0 for the identity and a certificate's
-// serial for a working key, then its own serial; and the SHA-256 of its
-// signing key's wire bytes, the identity's key or the certificate.
+// (PROTOCOL.md §5.3): its signer's rank, 0 for the identity and a
+// certificate's serial for a working key, then its own serial; and the
+// SHA-256 of its certificate's statement, which tells two certificates of one
+// serial apart, zero for the identity.
 type Order struct {
 	Rank   uint64
 	Serial uint64
@@ -314,33 +350,28 @@ func (o Order) Less(p Order) bool {
 }
 
 // PrekeyOrder reads a statement's Order and verifies nothing: not the
-// signature, not the certificate, not the key, and not the statement's rank
-// line, since the rank it reads is the signing key's. A server reads it to
-// refuse, before any signature check, a statement it could not take even if it
-// verified, and trusts it for nothing more: a statement that passes is
-// verified in full after. A signing key that is no certificate reads as rank
-// 0: verifying it as the identity's is VerifyPrekey's.
-func PrekeyOrder(statement, signature []byte) (Order, error) {
-	notOrdered := errors.New("the prekey statement or its signature does not parse")
+// signature, not the certificate, not the key. Its rank is line 3, and its
+// signer the certificate beside it, certificate, empty for the identity. A
+// server reads it to refuse, before any signature check, a statement it could
+// not take even if it verified, and trusts it for nothing more: a statement
+// that passes is verified in full after.
+func PrekeyOrder(statement, certificate []byte) (Order, error) {
+	notOrdered := errors.New("the prekey statement does not parse")
+	rank, ok := statementRank(statement)
+	if !ok {
+		return Order{}, notOrdered
+	}
 	lines := strings.SplitN(string(statement), "\n", 5)
-	if len(lines) < 5 || lines[0] != PrekeyTag {
+	if len(lines) < 5 {
 		return Order{}, notOrdered
 	}
 	serial, ok := parseSerial([]byte(lines[3]))
 	if !ok {
 		return Order{}, notOrdered
 	}
-	blob, err := Dearmor(signature)
-	if err != nil {
-		return Order{}, notOrdered
-	}
-	key, err := signingKey(blob)
-	if err != nil {
-		return Order{}, notOrdered
-	}
-	o := Order{Serial: serial, Signer: sha256.Sum256(key.Marshal())}
-	if cert, ok := key.(*ssh.Certificate); ok {
-		o.Rank = cert.Serial
+	o := Order{Rank: rank, Serial: serial}
+	if len(certificate) > 0 {
+		o.Signer = sha256.Sum256(certificate)
 	}
 	return o, nil
 }

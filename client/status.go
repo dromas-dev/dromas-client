@@ -20,10 +20,9 @@ const (
 
 // The values of [Status.IdentityKey]: where the identity's private key is.
 const (
-	KeyInAgent    = "agent"      // the mailbox's agent holds it
-	KeyFile       = "file"       // its key file, with no passphrase
-	KeyPassphrase = "passphrase" // its key file, under a passphrase, and no agent holds it
-	KeyNone       = "none"       // no key file, and no agent holds it
+	KeyFile       = "file"       // its key file, as it is
+	KeyPassphrase = "passphrase" // its key file, wrapped by age -p
+	KeyNone       = "none"       // no key file
 )
 
 // Status is what a mailbox can say of itself from its own files, with no call to
@@ -35,12 +34,9 @@ type Status struct {
 	// published last is under a certificate, whose working key signs, from
 	// then on.
 	Signer string `json:"signer"`
-	// IdentityKey is where the identity's private key is: [KeyInAgent],
-	// [KeyFile], [KeyPassphrase] or [KeyNone]. A revoked mailbox asks no
-	// agent, so its IdentityKey is its key file's alone. Agent is the agent's
-	// socket, where one is set.
+	// IdentityKey is where the identity's private key is: [KeyFile],
+	// [KeyPassphrase] or [KeyNone].
 	IdentityKey string `json:"identity_key"`
-	Agent       string `json:"agent,omitempty"`
 	// Format is the mailbox's format (client/doc.go), this client's: a
 	// mailbox in another is refused, never read ([FormatError]).
 	Format int `json:"format"`
@@ -201,20 +197,20 @@ func (b *Mailbox) status() (*Status, error) {
 	if certified {
 		s.Signer = SignerCertificate
 	}
-	s.IdentityKey, s.Agent = b.identityKey(), b.unlock.agent
-	// A locked key is an owner's choice, and identity_key says so. It needs a
-	// look only once a renewal is due, which needs the identity's key: from
-	// then, unless the key is unlocked, senders are refused once the prekey
-	// expires. A drain or a send the lock stops fails as identity_locked
-	// itself.
-	// A mailbox under a certificate renews under the one in use while the
-	// key is locked (heldWorker), so only its certificate's end needs a look.
+	s.IdentityKey = b.identityKey()
+	// A key kept elsewhere is an owner's choice, and identity_key says so. It
+	// needs a look only once a renewal is due, which needs the identity's
+	// key: from then, unless the key is put back, senders are refused once
+	// the prekey expires. A drain or a send it stops fails as identity_locked
+	// itself. A mailbox under a certificate renews under the one in use while
+	// the key is elsewhere (heldWorker), so only its certificate's end needs a
+	// look.
 	if !s.Revoked && !certified && (s.IdentityKey == KeyPassphrase || s.IdentityKey == KeyNone) && b.renewDue() {
 		when := "once the prekey expires"
 		if s.PrekeyNotAfter != "" {
 			when = "from " + s.PrekeyNotAfter
 		}
-		s.Attention = append(s.Attention, fmt.Sprintf("the prekey is due for renewal, which needs the identity's key, and the key is locked (%s): senders are refused %s unless the key is unlocked and the mailbox renewed before then. dromas agent add loads it into the mailbox's agent; a key file with a passphrase is also unlocked at a terminal, or by --askpass", s.IdentityKey, when))
+		s.Attention = append(s.Attention, fmt.Sprintf("the prekey is due for renewal, which needs the identity's key, and the key is locked (%s): senders are refused %s unless the identity's key file is put back as it was and the mailbox renewed before then", s.IdentityKey, when))
 	}
 	switch _, cert, werr := b.currentSigner(); {
 	case werr != nil && (err != nil || perr != nil || s.Revoked):

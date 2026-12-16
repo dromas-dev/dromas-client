@@ -184,11 +184,11 @@ func TestMLDSAVectorsByOpenSSL(t *testing.T) {
 			// OpenSSL to Go: the key file OpenSSL wrote is the one Go writes for
 			// the key it reads there, and OpenSSL writes the same PKCS #8 for it.
 			pemFile := filepath.Join(dir, m, "key.pem")
-			key, err := ParseMLDSAKey(file(t, m+"/key.pem"))
+			key, err := ParseKey(file(t, m+"/key.pem"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if again, err := MarshalMLDSAKey(key); err != nil || !bytes.Equal(again, file(t, m+"/key.pem")) {
+			if again, err := MarshalKey(key); err != nil || !bytes.Equal(again, file(t, m+"/key.pem")) {
 				t.Errorf("%s: Go writes another key file than OpenSSL's: %v", m, err)
 			}
 			if again, err := seedOnly(t, pemFile); err != nil || !bytes.Equal(again, pkcs8(t, file(t, m+"/key.pem"))) {
@@ -199,7 +199,7 @@ func TestMLDSAVectorsByOpenSSL(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := VerifyMLDSA(key.PublicKey(), file(t, "sig/text.txt"), sig); err != nil {
+			if err := Verify(key.PublicKey(), file(t, "sig/text.txt"), sig); err != nil {
 				t.Errorf("%s: Go refuses OpenSSL's signature: %v", m, err)
 			}
 		}
@@ -210,7 +210,7 @@ func TestMLDSAVectorsByOpenSSL(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		goFile, err := MarshalMLDSAKey(key)
+		goFile, err := MarshalKey(key)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -227,7 +227,7 @@ func TestMLDSAVectorsByOpenSSL(t *testing.T) {
 			t.Errorf("openssl writes another PKCS #8 for Go's key file: %v", err)
 		}
 		goSPKI := write(t, "go.spki", der)
-		sig, err := SignMLDSA(key, file(t, "sig/text.txt"))
+		sig, err := Sign(key, file(t, "sig/text.txt"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -242,10 +242,10 @@ func TestMLDSAVectorsByOpenSSL(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := VerifyMLDSA(key.PublicKey(), file(t, "sig/text.txt"), osig); err != nil {
+		if err := Verify(key.PublicKey(), file(t, "sig/text.txt"), osig); err != nil {
 			t.Errorf("Go refuses OpenSSL's signature with Go's key: %v", err)
 		}
-		// The form ParseMLDSAKey refuses, OpenSSL's default, is A's key: the
+		// The form ParseKey refuses, OpenSSL's default, is A's key: the
 		// setting the refusal names writes it as A's key file.
 		if again, err := seedOnly(t, filepath.Join(dir, "key", "bad-seed-and-expanded.pem")); err != nil || !bytes.Equal(again, pkcs8(t, file(t, "a/key.pem"))) {
 			t.Errorf("openssl does not write key/bad-seed-and-expanded.pem as A's key file: %v", err)

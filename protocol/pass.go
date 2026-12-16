@@ -1,8 +1,7 @@
 package protocol
 
 import (
-	"bytes"
-	"crypto/sha256"
+	"crypto/mldsa"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -11,15 +10,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/dromas-dev/dromas-client/sshsig"
-	"golang.org/x/crypto/ssh"
 )
 
 // A mailbox proves itself to a server with a pass: a short statement of who is
-// calling, which server, and until when, signed by the mailbox's current signer. It
-// says nothing of what a call does, so the pass hands a server no proof of
-// any send (PROTOCOL.md §8).
+// calling, under which signer, which server, and until when, signed by that
+// signer. It says nothing of what a call does, so the pass hands a server no
+// proof of any send (PROTOCOL.md §8).
 
 const (
 	// PassTag is line 1 of every pass statement.
@@ -59,9 +55,6 @@ var (
 	ErrPass        = errors.New("bad pass")
 	ErrPassExpired = errors.New("the pass has expired")
 )
-
-// PassNamespace is the namespace of mailbox a's passes.
-func PassNamespace(a Address) string { return PassTag + ":" + a.String() }
 
 // serverNameGrammar is a server name's form (PROTOCOL.md §8, server-name): a
 // host, either a lowercase DNS name of labels (an IPv4 address is one) or an
@@ -122,95 +115,70 @@ func CheckServerName(s string) error {
 	return nil
 }
 
-// PassStatement is the text a pass signs: the tag, the mailbox's address, the
-// server's name as the mailbox calls it, and the moment the pass runs out, each
-// line ending in LF.
-func PassStatement(a Address, server string, notAfter time.Time) []byte {
-	return []byte(PassTag + "\n" + a.String() + "\n" + server + "\n" + notAfter.UTC().Format(TimeLayout) + "\n")
+// PassStatement is the text a pass signs: the tag, the mailbox's address, its
+// signer's rank, the server's name as the mailbox calls it, and the moment the
+// pass runs out, each line ending in LF.
+func PassStatement(a Address, rank uint64, server string, notAfter time.Time) []byte {
+	return []byte(PassTag + "\n" + a.String() + "\n" + strconv.FormatUint(rank, 10) + "\n" + server + "\n" + notAfter.UTC().Format(TimeLayout) + "\n")
 }
 
-// Pass is what an Authorization header carries: whose pass it is, when it
-// runs out, and its signer's signature on the statement.
+// Pass is what an Authorization header carries: whose pass it is, its
+// signer's rank, when it runs out, and its signer's signature on the
+// statement.
 type Pass struct {
 	Address   Address
+	Rank      uint64
 	NotAfter  time.Time
-	signature []byte // armored, as "ssh-keygen -Y sign" writes it
+	signature []byte
 }
 
 // MaxPassAuthorization is the longest an Authorization value carrying a pass
-// can be in the one form a sender writes: its fixed parts, an address, a time,
-// and the standard base64 of a signature of MaxSignature bytes. ParsePass
-// refuses a longer value, in any form, before it reads it, so before it knows
-// the mailbox (PROTOCOL.md §8), and whitespace a sender adds counts toward it.
-const MaxPassAuthorization = len(PassScheme+` address="", not_after="", signature=""`) + AddressLen + len(TimeLayout) + (MaxSignature+2)/3*4
+// can be in the one form a sender writes: its fixed parts, an address, a rank
+// of 16 digits, a time, and the standard base64 of a signature of
+// SignatureSize bytes. ParsePass refuses a longer value, in any form, before it
+// reads it, so before it knows the mailbox (PROTOCOL.md §8), and whitespace a
+// sender adds counts toward it.
+const MaxPassAuthorization = len(PassScheme+` address="", rank="", not_after="", signature=""`) + AddressLen + 16 + len(TimeLayout) + (SignatureSize+2)/3*4
 
 // passSignature is the form of a pass's signature value: standard base64,
 // padded, with nothing else in it (Go's decoder would skip a line break).
 var passSignature = regexp.MustCompile(`\A[A-Za-z0-9+/]+={0,2}\z`)
 
-// NewPass makes mailbox a's pass for server, good for PassLifetime from now, and
-// returns it as the Authorization header's value. signer is the identity, or
-// the working key under the certificate of the mailbox's current statement
-// (Certificate.Signer).
-func NewPass(signer ssh.Signer, a Address, server string, now time.Time) (authorization string, notAfter time.Time, err error) {
+// NewPass makes mailbox a's pass for server, by its signer key of rank rank,
+// good for PassLifetime from now, and returns it as the Authorization header's
+// value. key is the identity's, at rank 0, or the working key of the
+// certificate whose serial is rank.
+func NewPass(key *mldsa.PrivateKey, a Address, rank uint64, server string, now time.Time) (authorization string, notAfter time.Time, err error) {
 	if err := CheckServerName(server); err != nil {
 		return "", time.Time{}, err
 	}
 	notAfter = now.UTC().Truncate(time.Second).Add(PassLifetime)
-	sig, err := Sign(signer, PassStatement(a, server, notAfter), PassNamespace(a))
+	sig, err := Sign(key, PassStatement(a, rank, server, notAfter))
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	return (&Pass{Address: a, NotAfter: notAfter, signature: sig}).Authorization(), notAfter, nil
+	return (&Pass{Address: a, Rank: rank, NotAfter: notAfter, signature: sig}).Authorization(), notAfter, nil
 }
 
 // Authorization is the pass in the one form a client writes it (PROTOCOL.md
-// §8), whatever form it was read from, its signature armored with an ECDSA
-// signature's s written as the lower of s and n − s: a server that remembers
-// passes remembers each by this, so a pass a P-256 identity signed, which
-// verifies with either s, is one pass (dromas-dev/dromas-server#69). A
-// certificate's own signature in it is as it came: a server takes a pass by
-// a certificate only under the bytes it has on record (PROTOCOL.md §5.2).
+// §8), whatever form it was read from: a server that remembers passes
+// remembers each by this. ML-DSA is strongly unforgeable, so two signatures
+// of one statement are two passes (§3.2).
 func (p *Pass) Authorization() string {
-	return PassScheme + ` address="` + p.Address.String() + `", not_after="` + p.NotAfter.UTC().Format(TimeLayout) +
-		`", signature="` + base64.StdEncoding.EncodeToString(p.armored()) + `"`
-}
-
-// armored is the pass's signature with an ECDSA s written low (lowS). A
-// signature that is not in its one form (Dearmor) is as it was sent: such a
-// pass never verifies.
-func (p *Pass) armored() []byte {
-	blob, err := Dearmor(p.signature)
-	if err != nil {
-		return p.signature
-	}
-	r := wireReader(blob[10:]) // after SSHSIG and its version
-	var f [5][]byte
-	for i := range f {
-		f[i], _ = r.string() // Dearmor took five fields and nothing after them
-	}
-	s := new(ssh.Signature)
-	if ssh.Unmarshal(f[4], s) != nil {
-		return p.signature
-	}
-	f[4] = ssh.Marshal(lowS(s))
-	out := bytes.Clone(blob[:10])
-	for _, field := range f {
-		out = appendWireString(out, field)
-	}
-	return Armor(out)
+	return PassScheme + ` address="` + p.Address.String() + `", rank="` + strconv.FormatUint(p.Rank, 10) +
+		`", not_after="` + p.NotAfter.UTC().Format(TimeLayout) + `", signature="` + base64.StdEncoding.EncodeToString(p.signature) + `"`
 }
 
 // ParsePass parses an Authorization header's value, read as RFC 9110 §11
 // lets a recipient read credentials (PROTOCOL.md §8): the scheme in any
-// case and one space or more, then the three parameters, address, not_after
-// and signature, in any order, each name in any case and given once, with
+// case and one space or more, then the four parameters, address, rank,
+// not_after and signature, in any order, each name in any case and given once, with
 // optional whitespace around each comma and each "=", empty list elements
 // skipped (§5.6.1.2), and each value a token or a quoted-string. A
 // quoted-string holding a backslash is refused: no value's alphabet holds a
 // character that needs one. Each value is then held to its own form: an
-// address, a time as TimeLayout writes it, and padded standard base64
-// of the signature file. A sender writes the one form NewPass makes. Nothing
+// address, a rank of 0 or a serial, a time as TimeLayout writes it, and
+// padded standard base64 of the signature. A sender writes the one form NewPass makes. Nothing
 // is verified yet.
 func ParsePass(authorization string) (*Pass, error) {
 	if len(authorization) > MaxPassAuthorization {
@@ -218,11 +186,18 @@ func ParsePass(authorization string) (*Pass, error) {
 	}
 	values, err := passParams(strings.Trim(authorization, " \t"))
 	if err != nil {
-		return nil, fmt.Errorf(`%w: %s; a pass is %s address="…", not_after="…", signature="…"`, ErrPass, err, PassScheme)
+		return nil, fmt.Errorf(`%w: %s; a pass is %s address="…", rank="…", not_after="…", signature="…"`, ErrPass, err, PassScheme)
 	}
 	a, err := ParseAddress(values["address"])
 	if err != nil {
 		return nil, fmt.Errorf("%w: its address is not an address", ErrPass)
+	}
+	var rank uint64
+	if values["rank"] != "0" {
+		var ok bool
+		if rank, ok = parseSerial([]byte(values["rank"])); !ok {
+			return nil, fmt.Errorf("%w: its rank is neither 0 nor a serial", ErrPass)
+		}
 	}
 	notAfter, err := ParseTime(values["not_after"])
 	if err != nil {
@@ -235,13 +210,13 @@ func ParsePass(authorization string) (*Pass, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: its signature is not base64", ErrPass)
 	}
-	return &Pass{Address: a, NotAfter: notAfter, signature: sig}, nil
+	return &Pass{Address: a, Rank: rank, NotAfter: notAfter, signature: sig}, nil
 }
 
 // passParams reads credentials = auth-scheme 1*SP #auth-param (RFC 9110
 // §11.4), where the scheme is PassScheme and the list's elements are
-// address, not_after and signature, each once. It returns the three values
-// by their names in lowercase.
+// address, rank, not_after and signature, each once. It returns the four
+// values by their names in lowercase.
 func passParams(v string) (map[string]string, error) {
 	scheme, rest, ok := strings.Cut(v, " ")
 	if len(scheme) != len(PassScheme) || LowerASCII(scheme) != PassScheme {
@@ -254,7 +229,7 @@ func passParams(v string) (map[string]string, error) {
 	if r := trimOWS(rest); r != "" && r[0] == ',' { // an empty first element: OWS "," (§5.6.1.2; #268)
 		rest = r
 	}
-	values := make(map[string]string, 3)
+	values := make(map[string]string, 4)
 	// #element is [ element ] *( OWS "," OWS [ element ] ) (§5.6.1.2).
 	for {
 		if rest != "" && rest[0] != ',' {
@@ -263,7 +238,7 @@ func passParams(v string) (map[string]string, error) {
 				return nil, err
 			}
 			name = LowerASCII(name)
-			if name != "address" && name != "not_after" && name != "signature" {
+			if name != "address" && name != "rank" && name != "not_after" && name != "signature" {
 				return nil, errors.New("it has a parameter a pass has not")
 			}
 			if _, twice := values[name]; twice {
@@ -281,7 +256,7 @@ func passParams(v string) (map[string]string, error) {
 		}
 		rest = trimOWS(rest[1:])
 	}
-	if len(values) != 3 {
+	if len(values) != 4 {
 		return nil, errors.New("it lacks a parameter")
 	}
 	return values, nil
@@ -358,11 +333,16 @@ func trimOWS(s string) string { return strings.TrimLeft(s, " \t") }
 
 // Verify checks the pass at now: that it is the pass of the mailbox whose
 // identity is id, made for server, not run out, running out at most
-// MaxPassLifetime from now, and signed by that identity or a working key of it
-// under a certificate valid at now. It returns the signer: a server takes a
-// pass only by the identity or the current statement's certificate, and only
-// for a name that is the server's own, which are the caller's to check.
-func (p *Pass) Verify(id *Identity, server string, now time.Time) (*Signer, error) {
+// MaxPassLifetime from now, and signed by the signer its rank names: the
+// identity at rank 0, and otherwise the working key of cert, a certificate of
+// that identity its caller has checked, whose serial must be the rank and
+// which must be valid at now. A pass of a rank above 0 with no cert, or whose
+// rank is not cert's serial, is ErrCertificate: the pass is by a certificate
+// the caller does not take a pass by. It makes one signature check at most. It
+// returns the signer: a server takes a pass only by the identity or by the
+// certificate the call takes a pass by, and only for a name that is the
+// server's own, which are the caller's to check (PROTOCOL.md §8).
+func (p *Pass) Verify(id *Identity, cert *Certificate, server string, now time.Time) (*Signer, error) {
 	if p.Address != id.Address() {
 		return nil, fmt.Errorf("%w: it is another mailbox's", ErrPass)
 	}
@@ -375,78 +355,18 @@ func (p *Pass) Verify(id *Identity, server string, now time.Time) (*Signer, erro
 	if p.NotAfter.After(now.Add(MaxPassLifetime)) {
 		return nil, fmt.Errorf("%w: it runs out more than %d minutes from now", ErrPass, MaxPassLifetime/time.Minute)
 	}
-	signer, err := VerifySigned(id, PassStatement(p.Address, server, p.NotAfter), p.signature, PassNamespace(p.Address), now)
-	if err != nil {
-		if errors.Is(err, ErrCertificate) || errors.Is(err, ErrCertificateTime) {
+	key, signer := id.PublicKey(), IdentitySigner()
+	if p.Rank != 0 {
+		if cert == nil || cert.Serial() != p.Rank {
+			return nil, fmt.Errorf("%w: the pass is not by the certificate this call takes a pass by", ErrCertificate)
+		}
+		if err := cert.ValidAt(now); err != nil {
 			return nil, err
 		}
+		key, signer = cert.WorkingKey(), CertificateSigner(cert)
+	}
+	if err := Verify(key, PassStatement(p.Address, p.Rank, server, p.NotAfter), p.signature); err != nil {
 		return nil, fmt.Errorf("%w: its signature does not verify", ErrPass)
 	}
 	return signer, nil
-}
-
-// CarriesKey reports whether the pass names, as its signing key, the key known
-// by the SHA-256 of its wire bytes, sum. It checks no signature and no date, so
-// a caller can tell a pass by another key before it counts or verifies
-// anything. A signature that is not one names no key.
-func (p *Pass) CarriesKey(sum [sha256.Size]byte) bool {
-	blob, err := Dearmor(p.signature)
-	if err != nil {
-		return false
-	}
-	key, err := signingKey(blob)
-	return err == nil && sha256.Sum256(key.Marshal()) == sum
-}
-
-// VerifyUnder checks the pass against the signing key a caller has on record
-// for the mailbox, known by the SHA-256 of its wire bytes, sum: the identity's
-// key, or the certificate of the mailbox's current statement. The pass
-// must be for server, not run out, signed by exactly that key, and its
-// signature must verify; a certificate must name the mailbox the pass names and
-// must not have ended. It returns the key.
-//
-// It makes one signature check, and none for a pass by another key
-// (ErrCertificate), so a pass that is not the mailbox's is cheap to refuse. It
-// does NOT check the identity's signature on a certificate, nor the
-// certificate's other rules: that is CheckCertificate, which a caller makes on
-// what this returns, as Verify does in one step. The identity's key on record
-// is the caller's to have checked against the address.
-func (p *Pass) VerifyUnder(sum [sha256.Size]byte, server string, now time.Time) (ssh.PublicKey, error) {
-	if err := CheckServerName(server); err != nil {
-		return nil, err
-	}
-	if !now.Before(p.NotAfter) {
-		return nil, ErrPassExpired
-	}
-	if p.NotAfter.After(now.Add(MaxPassLifetime)) {
-		return nil, fmt.Errorf("%w: it runs out more than %d minutes from now", ErrPass, MaxPassLifetime/time.Minute)
-	}
-	blob, err := Dearmor(p.signature)
-	if err != nil {
-		return nil, fmt.Errorf("%w: its signature is not one", ErrPass)
-	}
-	key, err := signingKey(blob)
-	if err != nil {
-		return nil, fmt.Errorf("%w: its signature is not one", ErrPass)
-	}
-	if sha256.Sum256(key.Marshal()) != sum {
-		return nil, fmt.Errorf("%w: the pass is not signed by the signer on record", ErrCertificate)
-	}
-	if cert, ok := key.(*ssh.Certificate); ok {
-		// The pass names a mailbox, and the certificate names the one it is for.
-		if len(cert.ValidPrincipals) != 1 || cert.ValidPrincipals[0] != p.Address.String() {
-			return nil, fmt.Errorf("%w: it is another mailbox's", ErrPass)
-		}
-		// Of a certificate's rules, the one that stops holding by itself: it ends.
-		switch unix := uint64(max(now.Unix(), 0)); {
-		case unix < cert.ValidAfter:
-			return nil, ErrCertificateNotBegun
-		case unix >= cert.ValidBefore:
-			return nil, ErrCertificateEnded
-		}
-	}
-	if err := sshsig.Verify(key, PassStatement(p.Address, server, p.NotAfter), blob, PassNamespace(p.Address)); err != nil {
-		return nil, fmt.Errorf("%w: its signature does not verify", ErrPass)
-	}
-	return key, nil
 }

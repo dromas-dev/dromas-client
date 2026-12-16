@@ -65,10 +65,10 @@ func IsMsgID(s string) bool { return msgIDGrammar.MatchString(s) }
 // The checks an envelope can fail, as codes: a closed set, so that whoever
 // reads a refusal reads words this code chose.
 const (
-	RefusedMalformedMessage   = "malformed_message"     // what was decrypted is not an envelope line and then a signature block
+	RefusedMalformedMessage   = "malformed_message"     // what was decrypted is not an envelope line and then a whole signature
 	RefusedInvalidEnvelope    = "invalid_envelope"      // not UTF-8 JSON, one object with no key twice, version 1, with a body, a msg_id and a sent_at
-	RefusedInvalidIdentity    = "invalid_identity"      // the envelope carries no identity document, or one that breaks its format or its key checks
-	RefusedKeyType            = "unsupported_key_type"  // the sender's identity is a well-formed document of a key type this client does not verify
+	RefusedInvalidIdentity    = "invalid_identity"      // the envelope carries no identity document, or one that breaks its format
+	RefusedKeyType            = "unsupported_key_type"  // the sender's identity, or the working key it certified, is of a key type this client does not verify
 	RefusedInvalidSignature   = "invalid_signature"     // not signed for this mailbox by a working key the sender's identity certified, under a certificate valid now
 	RefusedSenderMismatch     = "sender_mismatch"       // its from is not the address of the identity that signed it
 	RefusedRecipientMismatch  = "recipient_mismatch"    // its to is not this mailbox
@@ -116,6 +116,12 @@ type Envelope struct {
 	// server. From is its hash. A signed envelope always carries it; the line
 	// a client delivers is built without it.
 	Identity []byte
+	// Certificate is the statement of the certificate the envelope is signed
+	// under, and CertificateSignature the identity's signature over it, where a
+	// working key signs; both are empty where the identity signs (PROTOCOL.md
+	// §5.2, §9.1).
+	Certificate          []byte
+	CertificateSignature []byte
 }
 
 // wireEnvelope is the JSON form. No reader depends on the order of its
@@ -127,6 +133,8 @@ type wireEnvelope struct {
 	SentAt     string          `json:"sent_at"`
 	MsgID      string          `json:"msg_id"`
 	Identity   Bytes           `json:"identity,omitempty"`
+	Cert       Bytes           `json:"certificate,omitempty"`
+	CertSig    Bytes           `json:"certificate_signature,omitempty"`
 	Body       json.RawMessage `json:"body"`
 	Subject    string          `json:"subject,omitempty"`
 	InReplyTo  string          `json:"in_reply_to,omitempty"`
@@ -195,6 +203,8 @@ func (e *Envelope) Marshal() ([]byte, error) {
 		SentAt:     e.SentAt.UTC().Format(TimeLayout),
 		MsgID:      e.MsgID,
 		Identity:   e.Identity,
+		Cert:       e.Certificate,
+		CertSig:    e.CertificateSignature,
 		Body:       e.Body,
 		Subject:    e.Subject,
 		InReplyTo:  e.InReplyTo,
@@ -306,7 +316,7 @@ func OpenEnvelopeRecord(plaintext []byte, signer, me Address) (*Envelope, error)
 	for key, dst := range map[string]any{
 		"from": &w.From, "to": &w.To, "sent_at": &w.SentAt, "msg_id": &w.MsgID,
 		"subject": &w.Subject, "in_reply_to": &w.InReplyTo, "supersedes": &w.Supersedes, "identity": &w.Identity,
-		"group": &w.Group,
+		"certificate": &w.Cert, "certificate_signature": &w.CertSig, "group": &w.Group,
 	} {
 		if raw, ok := fields[key]; ok {
 			if err := jsonv2.Unmarshal(raw, dst); err != nil {
@@ -345,6 +355,9 @@ func OpenEnvelopeRecord(plaintext []byte, signer, me Address) (*Envelope, error)
 		Supersedes: w.Supersedes,
 		Group:      readGroup(w.Group, w.From, w.To),
 		Identity:   w.Identity,
+
+		Certificate:          w.Cert,
+		CertificateSignature: w.CertSig,
 	}
 	return e, nil
 }

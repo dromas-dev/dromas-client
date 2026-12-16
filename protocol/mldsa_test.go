@@ -42,7 +42,7 @@ func mldsaInput(t testing.TB, name string) (seed, pub []byte) {
 // mldsaKey is a vector mailbox's private key, read from its key file.
 func mldsaKey(t testing.TB, mailbox string) *mldsa.PrivateKey {
 	t.Helper()
-	key, err := ParseMLDSAKey(read(t, "mldsa/"+mailbox+"/key.pem"))
+	key, err := ParseKey(read(t, "mldsa/"+mailbox+"/key.pem"))
 	if err != nil {
 		t.Fatalf("mldsa/%s/key.pem: %v", mailbox, err)
 	}
@@ -50,9 +50,9 @@ func mldsaKey(t testing.TB, mailbox string) *mldsa.PrivateKey {
 }
 
 // mldsaIdentity is a vector mailbox's identity, read from its document.
-func mldsaIdentity(t testing.TB, mailbox string) *MLDSAIdentity {
+func mldsaIdentity(t testing.TB, mailbox string) *Identity {
 	t.Helper()
-	id, err := ParseMLDSAIdentity(read(t, "mldsa/"+mailbox+"/identity.doc"))
+	id, err := ParseIdentity(read(t, "mldsa/"+mailbox+"/identity.doc"))
 	if err != nil {
 		t.Fatalf("mldsa/%s/identity.doc: %v", mailbox, err)
 	}
@@ -81,7 +81,7 @@ func TestMLDSAKeysAreACVPs(t *testing.T) {
 		if !bytes.Equal(key.Bytes(), seed) {
 			t.Errorf("mldsa/%s/key.pem holds another seed than its input", m)
 		}
-		file, err := MarshalMLDSAKey(key)
+		file, err := MarshalKey(key)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -92,7 +92,7 @@ func TestMLDSAKeysAreACVPs(t *testing.T) {
 }
 
 // Each mailbox's identity document is "dromas-v1", LF and the DER
-// SubjectPublicKeyInfo of its key, MLDSAIdentitySize bytes, and its address
+// SubjectPublicKeyInfo of its key, IdentitySize bytes, and its address
 // is the SHA-384 of the document; the key file is the document's key, and the
 // other mailbox's is not.
 func TestMLDSAVectorIdentities(t *testing.T) {
@@ -102,8 +102,8 @@ func TestMLDSAVectorIdentities(t *testing.T) {
 		id := mldsaIdentity(t, m)
 		_, pub := mldsaInput(t, m+".ml-dsa-87")
 		switch {
-		case len(doc) != MLDSAIdentitySize:
-			t.Errorf("%s: the document is %d bytes, not %d", m, len(doc), MLDSAIdentitySize)
+		case len(doc) != IdentitySize:
+			t.Errorf("%s: the document is %d bytes, not %d", m, len(doc), IdentitySize)
 		case !bytes.Equal(id.Document(), doc):
 			t.Errorf("%s: Document is not the document", m)
 		case id.Address().String() != strings.TrimSpace(string(read(t, "mldsa/"+m+"/address"))):
@@ -111,9 +111,9 @@ func TestMLDSAVectorIdentities(t *testing.T) {
 		case !bytes.Equal(id.PublicKey().Bytes(), pub):
 			t.Errorf("%s: the document's key is not ACVP's", m)
 		}
-		again, err := NewMLDSAIdentity(id.PublicKey())
+		again, err := NewIdentity(id.PublicKey())
 		if err != nil || !bytes.Equal(again.Document(), doc) {
-			t.Errorf("%s: NewMLDSAIdentity writes another document: %v", m, err)
+			t.Errorf("%s: NewIdentity writes another document: %v", m, err)
 		}
 		if err := id.CheckKey(mldsaKey(t, m)); err != nil {
 			t.Errorf("%s: its own key: %v", m, err)
@@ -137,7 +137,7 @@ func TestMLDSAVectorBadIdentities(t *testing.T) {
 	for _, f := range glob(t, "mldsa/identity/*.doc") {
 		name := filepath.Base(f)
 		doc := read(t, "mldsa/identity/"+name)
-		id, err := ParseMLDSAIdentity(doc)
+		id, err := ParseIdentity(doc)
 		if err == nil || id != nil {
 			t.Errorf("%s: accepted", name)
 			continue
@@ -164,7 +164,7 @@ func TestMLDSAVectorBadIdentities(t *testing.T) {
 		if k, ok := pub.(*mldsa.PublicKey); err != nil || !ok || k.Parameters() != mldsa.MLDSA87() {
 			t.Errorf("%s: control: crypto/x509 does not read it as an ML-DSA-87 key: %v", name, err)
 		}
-		if _, err := ParseMLDSAIdentity(append([]byte(IdentityTag+"\n"), der...)); !errors.Is(err, ErrIdentityFormat) {
+		if _, err := ParseIdentity(append([]byte(IdentityTag+"\n"), der...)); !errors.Is(err, ErrIdentityFormat) {
 			t.Errorf("%s: %v, want ErrIdentityFormat", name, err)
 		}
 	}
@@ -185,7 +185,7 @@ func TestMLDSAVectorBadKeyFiles(t *testing.T) {
 	t.Parallel()
 	for _, f := range glob(t, "mldsa/key/*.pem") {
 		name := filepath.Base(f)
-		key, err := ParseMLDSAKey(read(t, "mldsa/key/"+name))
+		key, err := ParseKey(read(t, "mldsa/key/"+name))
 		if err == nil || key != nil {
 			t.Errorf("%s: accepted", name)
 			continue
@@ -224,12 +224,12 @@ func TestMLDSAVectorBadKeyFiles(t *testing.T) {
 		"DER, not PEM":                block.Bytes,
 		"the public key, not the key": pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: read(t, "mldsa/a/identity.doc")[len(IdentityTag)+1:]}),
 	} {
-		if key, err := ParseMLDSAKey(f); !errors.Is(err, errKeyFile) || key != nil {
+		if key, err := ParseKey(f); !errors.Is(err, errKeyFile) || key != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	// Control: the file A's key is in, read whole, is taken.
-	if _, err := ParseMLDSAKey(file); err != nil {
+	if _, err := ParseKey(file); err != nil {
 		t.Errorf("control: mldsa/a/key.pem: %v", err)
 	}
 }
@@ -249,33 +249,33 @@ func mldsaSigned(t testing.TB, sig string) (mailbox string, message []byte) {
 
 // Each mldsa/sig/ok-*.sig verifies under its mailbox's identity, and under the
 // other's not; each bad-*.sig is refused, the two of another length before
-// they are verified (ErrMLDSASignatureSize). bad-context is a good signature
+// they are verified (ErrSignatureSize). bad-context is a good signature
 // with a context string that is not empty: crypto/mldsa verifies it with that
 // context, so the empty context is what refuses it.
 func TestMLDSAVectorSignatures(t *testing.T) {
 	t.Parallel()
-	ids := map[string]*MLDSAIdentity{"a": mldsaIdentity(t, "a"), "b": mldsaIdentity(t, "b")}
+	ids := map[string]*Identity{"a": mldsaIdentity(t, "a"), "b": mldsaIdentity(t, "b")}
 	for _, f := range glob(t, "mldsa/sig/*.sig") {
 		name := filepath.Base(f)
 		sig := read(t, "mldsa/sig/"+name)
 		m, msg := mldsaSigned(t, f)
-		err := VerifyMLDSA(ids[m].PublicKey(), msg, sig)
+		err := Verify(ids[m].PublicKey(), msg, sig)
 		switch {
 		case strings.HasPrefix(name, "ok-"):
 			if err != nil {
 				t.Errorf("%s: %v", name, err)
 			}
 			other := map[string]string{"a": "b", "b": "a"}[m]
-			if err := VerifyMLDSA(ids[other].PublicKey(), msg, sig); !errors.Is(err, ErrMLDSASignature) {
+			if err := Verify(ids[other].PublicKey(), msg, sig); !errors.Is(err, ErrSignature) {
 				t.Errorf("%s under %s's key: %v", name, other, err)
 			}
 		case name == "bad-short.sig" || name == "bad-long.sig":
-			if !errors.Is(err, ErrMLDSASignatureSize) {
-				t.Errorf("%s: %v, want ErrMLDSASignatureSize", name, err)
+			if !errors.Is(err, ErrSignatureSize) {
+				t.Errorf("%s: %v, want ErrSignatureSize", name, err)
 			}
 		default:
-			if !errors.Is(err, ErrMLDSASignature) || errors.Is(err, ErrMLDSASignatureSize) {
-				t.Errorf("%s: %v, want ErrMLDSASignature", name, err)
+			if !errors.Is(err, ErrSignature) || errors.Is(err, ErrSignatureSize) {
+				t.Errorf("%s: %v, want ErrSignature", name, err)
 			}
 		}
 	}
@@ -287,7 +287,7 @@ func TestMLDSAVectorSignatures(t *testing.T) {
 // OpenSSL made the vector signatures deterministically (FIPS 204's
 // deterministic variant, rnd all zero), and crypto/mldsa's
 // SignDeterministic with the empty context gives the same bytes: two
-// implementations agree on every one. A client signs hedged (SignMLDSA).
+// implementations agree on every one. A client signs hedged (Sign).
 func TestMLDSAVectorSignaturesAreGos(t *testing.T) {
 	t.Parallel()
 	for _, f := range glob(t, "mldsa/sig/ok-*.sig") {
@@ -302,19 +302,19 @@ func TestMLDSAVectorSignaturesAreGos(t *testing.T) {
 	}
 }
 
-// SignMLDSA signs hedged, with the empty context: two signatures of one
-// message differ, each verifies by VerifyMLDSA and by crypto/mldsa with the
+// Sign signs hedged, with the empty context: two signatures of one
+// message differ, each verifies by Verify and by crypto/mldsa with the
 // empty context, and neither with another. Neither side takes a key of
 // another parameter set.
 func TestSignMLDSA(t *testing.T) {
 	t.Parallel()
 	key := mldsaKey(t, "a")
 	msg := []byte("dromas-v1 ML-DSA-87 test message\n")
-	one, err := SignMLDSA(key, msg)
+	one, err := Sign(key, msg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	two, err := SignMLDSA(key, msg)
+	two, err := Sign(key, msg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,10 +322,10 @@ func TestSignMLDSA(t *testing.T) {
 		t.Error("two signatures of one message are the same: signing is not hedged")
 	}
 	for _, sig := range [][]byte{one, two} {
-		if len(sig) != MLDSASignatureSize {
+		if len(sig) != SignatureSize {
 			t.Errorf("a signature of %d bytes", len(sig))
 		}
-		if err := VerifyMLDSA(key.PublicKey(), msg, sig); err != nil {
+		if err := Verify(key.PublicKey(), msg, sig); err != nil {
 			t.Error(err)
 		}
 		if err := mldsa.Verify(key.PublicKey(), msg, sig, nil); err != nil {
@@ -340,22 +340,22 @@ func TestSignMLDSA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SignMLDSA(k65, msg); !errors.Is(err, errNotMLDSA87) {
+	if _, err := Sign(k65, msg); !errors.Is(err, errNotMLDSA87) {
 		t.Errorf("signed with an ML-DSA-65 key: %v", err)
 	}
-	if _, err := MarshalMLDSAKey(k65); !errors.Is(err, errNotMLDSA87) {
+	if _, err := MarshalKey(k65); !errors.Is(err, errNotMLDSA87) {
 		t.Errorf("wrote an ML-DSA-65 key: %v", err)
 	}
 	sig65, err := k65.Sign(nil, msg, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := VerifyMLDSA(k65.PublicKey(), msg, sig65); !errors.Is(err, errNotMLDSA87) {
+	if err := Verify(k65.PublicKey(), msg, sig65); !errors.Is(err, errNotMLDSA87) {
 		t.Errorf("verified under an ML-DSA-65 key: %v", err)
 	}
 }
 
-// VerifyMLDSA is the one verifier: no other file in the module but a test
+// Verify is the one verifier: no other file in the module but a test
 // calls crypto/mldsa's Verify, so each check it makes, the length first, is
 // made of every signature.
 func TestOnlyVerifyMLDSAVerifies(t *testing.T) {
@@ -387,7 +387,7 @@ func TestOnlyVerifyMLDSAVerifies(t *testing.T) {
 				return true
 			}
 			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "mldsa" && sel.Sel.Name == "Verify" && rel != filepath.Join("protocol", "mldsa.go") {
-				t.Errorf("%s: calls mldsa.Verify: a signature is verified only by protocol.VerifyMLDSA", rel)
+				t.Errorf("%s: calls mldsa.Verify: a signature is verified only by protocol.Verify", rel)
 			}
 			return true
 		})
@@ -407,7 +407,7 @@ func TestOnlyVerifyMLDSAVerifies(t *testing.T) {
 const wycheproofSHA256 = "54adffe10f6dad7941ffd97f77ad4e5c85cb3a54d44cf5ce1c95cb1757b9ba14"
 
 // Every Wycheproof ML-DSA-87 verification test gets its verdict from
-// VerifyMLDSA, the one verifier: each valid signature made with the empty
+// Verify, the one verifier: each valid signature made with the empty
 // context verifies, and each invalid one is refused, as is each signature
 // made with a context string that is not empty, valid or not, since every
 // signature here has the empty context. A key that is not 2,592 bytes is no
@@ -454,9 +454,9 @@ func TestMLDSAWycheproof(t *testing.T) {
 				}
 				continue
 			}
-			got := VerifyMLDSA(pub, mustHex(t, v.Msg), mustHex(t, v.Sig))
+			got := Verify(pub, mustHex(t, v.Msg), mustHex(t, v.Sig))
 			if (got == nil) != valid {
-				t.Errorf("tcId %d (%s): %s, ctx %v: VerifyMLDSA gives %v", v.TcID, v.Comment, v.Result, v.Ctx != nil, got)
+				t.Errorf("tcId %d (%s): %s, ctx %v: Verify gives %v", v.TcID, v.Comment, v.Result, v.Ctx != nil, got)
 			}
 		}
 	}
