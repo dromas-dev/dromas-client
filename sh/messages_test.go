@@ -1,6 +1,7 @@
 package sh_test
 
 import (
+	"crypto/mldsa"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/base64"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,7 +24,6 @@ import (
 	"github.com/dromas-dev/dromas-client/internal/fakeserver"
 	"github.com/dromas-dev/dromas-client/internal/forge"
 	"github.com/dromas-dev/dromas-client/protocol"
-	"golang.org/x/crypto/ssh"
 )
 
 // The script's mailbox made, sending and reading, against a server that forges.
@@ -32,12 +33,12 @@ import (
 // script's own mailbox (PROTOCOL.md §5).
 func (w *world) served(b *shMailbox) (prekey, rank uint64) {
 	w.t.Helper()
-	st, sig := w.srv.Prekey(b.addr)
+	s := w.prekey(b)
 	id, err := protocol.ParseIdentity([]byte(b.read("identity.doc")))
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	p, c, err := protocol.VerifyPrekey(id, st, sig, time.Now())
+	p, c, err := protocol.VerifyPrekey(id, s.st, s.sig, s.cert, s.csig, time.Now())
 	if err != nil {
 		w.t.Fatalf("the statement served for %s: %v", b.addr, err)
 	}
@@ -65,32 +66,98 @@ func (b *shMailbox) line(to protocol.Address, msgID, body string, ago time.Durat
 	return envelope(b.w.t, b.addr, to, []byte(b.read("identity.doc")), msgID, body, ago)
 }
 
-// signWith signs line for mailbox to with the key file key, a private key or
-// a working key's certificate, as ssh-keygen signs one: its signature block.
-func (w *world) signWith(key string, to protocol.Address, line []byte) []byte {
+// signer is what signs as a mailbox: its identity's key, or a working key
+// with the certificate its identity made of it, the statement and the
+// identity's signature over it (PROTOCOL.md §5).
+type signer struct {
+	key        *mldsa.PrivateKey
+	cert, csig []byte
+}
+
+// keyIn is the key in a key file, the PKCS #8 of its seed alone, as the script
+// and the Go client keep one, signing as the identity.
+func (w *world) keyIn(file string) signer {
 	w.t.Helper()
-	f := filepath.Join(w.t.TempDir(), "P")
-	if err := os.WriteFile(f, line, 0o600); err != nil {
+	k, err := protocol.ParseKey(mustRead(w.t, file))
+	if err != nil {
+		w.t.Fatalf("%s: %v", file, err)
+	}
+	return signer{key: k}
+}
+
+// doc is the identity document of s's key, as the identity.
+func (s signer) doc(t *testing.T) []byte {
+	t.Helper()
+	id, err := protocol.NewIdentity(s.key.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id.Document()
+}
+
+// rank is the signer's rank: its certificate's serial, or 0 for the identity.
+func (s signer) rank() uint64 {
+	if s.cert == nil {
+		return 0
+	}
+	n, _ := strconv.ParseUint(strings.Split(string(s.cert), "\n")[2], 10, 64)
+	return n
+}
+
+// signWith is s's signature over line, raw, as the protocol carries one
+// (PROTOCOL.md §3.2).
+func (w *world) signWith(s signer, line []byte) []byte {
+	w.t.Helper()
+	sig, err := protocol.Sign(s.key, line)
+	if err != nil {
 		w.t.Fatal(err)
 	}
-	b := &shMailbox{w: w, dir: w.work}
-	return []byte(b.must(fmt.Sprintf("ssh-keygen -q -Y sign -n dromas-msg-v1:%s -f %s < %s", to, key, f)))
+	return sig
 }
 
-// sign signs line for to as mailbox b does: with its identity.
-func (b *shMailbox) sign(to protocol.Address, line []byte) []byte {
-	return b.w.signWith(b.file("identity"), to, line)
-}
+// identity is mailbox b's identity, as a signer.
+func (b *shMailbox) identity() signer { return b.w.keyIn(b.file("identity")) }
+
+// sign signs line as mailbox b does: with its identity.
+func (b *shMailbox) sign(line []byte) []byte { return b.w.signWith(b.identity(), line) }
 
 // certify makes a new working key and a certificate of it, at serial, that
-// b's identity signs as a client makes one (PROTOCOL.md §5.2), from an hour
-// ago for 45 days, and returns the certificate's file, which ssh-keygen signs
-// with.
-func (w *world) certify(b *shMailbox, serial uint64) string {
+// b's identity signs as a client makes one (PROTOCOL.md §7), from an hour ago
+// for 45 days.
+func (w *world) certify(b *shMailbox, serial uint64) signer {
 	w.t.Helper()
-	k := filepath.Join(w.t.TempDir(), "work")
-	(&shMailbox{w: w, dir: w.work}).must(fmt.Sprintf(`ssh-keygen -q -t ed25519 -N '' -C '' -f %[1]s < /dev/null && ssh-keygen -q -s %[2]s -I dromas-cert-v1 -n %[3]s -z %[4]d -V -1h:+45d -O clear %[1]s.pub`, k, b.file("identity"), b.addr, serial))
-	return k + "-cert.pub"
+	return w.certifyBy(b.identity(), b.addr, serial)
+}
+
+// certifyBy is certify, by the identity id of the mailbox a.
+func (w *world) certifyBy(id signer, a protocol.Address, serial uint64) signer {
+	w.t.Helper()
+	work, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	st, err := protocol.NewCertificateStatement(a, work.PublicKey(), serial, time.Now(), protocol.MaxCertificateLifetime)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return signer{key: work, cert: st, csig: w.signWith(id, st)}
+}
+
+// under is an envelope's line from mailbox from to address to, carrying the
+// identity document doc and the certificate of s, sent now: what s signs as
+// a message.
+func under(t *testing.T, from, to protocol.Address, doc []byte, s signer, msgID, body string) []byte {
+	t.Helper()
+	e, err := protocol.NewEnvelope(from, to, body, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.MsgID, e.Identity, e.Certificate, e.CertificateSignature = msgID, doc, s.cert, s.csig
+	l, err := e.Line()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
 }
 
 // inject puts the parts, encrypted to to's prekey as the server holds it, in
@@ -216,10 +283,10 @@ func TestScriptInit(t *testing.T) {
 	}
 	if p, err := protocol.ParsePass(strings.TrimSpace(a.read("pass"))); err != nil {
 		t.Errorf("the pass: %v", err)
-	} else if signer, err := p.Verify(id, strings.TrimPrefix(w.srv.URL, "http://"), time.Now()); err != nil || !signer.Identity() {
+	} else if signer, err := p.Verify(id, nil, strings.TrimPrefix(w.srv.URL, "http://"), time.Now()); err != nil || !signer.Identity() {
 		t.Errorf("the pass is not signed by the mailbox's identity: %v", err)
 	}
-	if a.has("token") || !strings.HasPrefix(a.read("pass"), `dromas-pass address="`+a.addr.String()+`", not_after="`) {
+	if a.has("token") || !strings.HasPrefix(a.read("pass"), `dromas-pass address="`+a.addr.String()+`", rank="0", not_after="`) {
 		t.Errorf("the mailbox keeps a token, or no pass it signed: %q", a.read("pass"))
 	}
 	if out := a.must("dr_init"); out != w.mailboxLine(a) {
@@ -324,7 +391,6 @@ func TestScriptRefusesForgedMessages(t *testing.T) {
 	w := newWorld(t)
 	a, b, c, d := w.mailbox(), w.mailbox(), w.mailbox(), w.mailbox()
 	op := w.operator()
-	opCert, opID := filepath.Join(op.dir, "work-cert.pub"), filepath.Join(op.dir, "identity")
 	pinned := func() string { return b.read("peers/" + a.addr.String() + "/identity.doc") }
 	// A genuine message from A, to pin it, and kept to relabel and replay.
 	posted := forge.Capture(w.srv, http.MethodPost, "/messages")
@@ -344,8 +410,8 @@ func TestScriptRefusesForgedMessages(t *testing.T) {
 	}
 	// In A's name, with A's identity document, under the operator's certificate.
 	forged := func(from *shMailbox) []byte {
-		l := envelope(t, from.addr, b.addr, []byte(from.read("identity.doc")), "00000000-0000-4000-8000-000000000000", "PAPAYA", 0)
-		return slices.Concat(l, w.signWith(opCert, b.addr, l))
+		l := under(t, from.addr, b.addr, []byte(from.read("identity.doc")), op.work, "00000000-0000-4000-8000-000000000000", "PAPAYA")
+		return slices.Concat(l, w.signWith(op.work, l))
 	}
 	w.inject(b, "", forged(a))
 	r := b.sh("dr_recv")
@@ -368,8 +434,8 @@ func TestScriptRefusesForgedMessages(t *testing.T) {
 	// and nothing is built from it.
 	opDoc := []byte(mustReadString(t, filepath.Join(op.dir, "identity.doc")))
 	ol := envelope(t, op.addr, b.addr, opDoc, "00000000-0000-4000-8000-000000000001", "PAPAYA", 0)
-	w.inject(b, "", ol, w.signWith(opID, b.addr, ol))
-	madeUp := a.addr.String() + "\n* " + strings.Split(string(opDoc), "\n")[1]
+	w.inject(b, "", ol, w.signWith(op.id, ol))
+	madeUp := a.addr.String() + "\n* " + op.addr.String()
 	w.listing(func(l *forge.Listed) {
 		for i := range l.Messages {
 			l.Messages[i].From = madeUp
@@ -403,22 +469,23 @@ func TestScriptRefusesForgedMessages(t *testing.T) {
 	refused("a replay under a new id", "message_already_received", b.recv())
 	// A genuine new message under an id that is not its hash; one older than the TTL; a key twice.
 	wl := a.line(b.addr, "44444444-2222-4333-8444-555555555555", "wrong id", 0)
-	w.inject(b, randomID(), wl, a.sign(b.addr, wl))
+	w.inject(b, randomID(), wl, a.sign(wl))
 	refused("a genuine message under an id that is not its hash", "not the SHA-256 of its ciphertext", b.recv())
 	old := a.line(b.addr, "22222222-2222-4333-8444-555555555555", "old", protocol.TTL+24*time.Hour)
-	w.inject(b, "", old, a.sign(b.addr, old))
+	w.inject(b, "", old, a.sign(old))
 	refused("sent_at older than the TTL", fmt.Sprintf("older than %d days", protocol.TTL/(24*time.Hour)), b.recv())
 	dup := fmt.Appendf(nil, `{"v":1,"from":"%s","from":"%s","to":"%s","sent_at":"%s","msg_id":"55555555-2222-4333-8444-555555555555","identity":"%s","body":"twice"}`+"\n",
 		c.addr, a.addr, b.addr, time.Now().UTC().Format(protocol.TimeLayout), b64(a.read("identity.doc")))
-	w.inject(b, "", dup, a.sign(b.addr, dup))
+	w.inject(b, "", dup, a.sign(dup))
 	refused("an envelope with a key twice", "no member named twice", b.recv())
-	// Each part has one place: what follows the first END line is never read,
-	// and a line before the envelope, a blank line before the signature, or no
-	// signature is no message.
+	// Each part has one place: what follows the signature is never read, a
+	// line before the envelope is the envelope, a blank line before the
+	// signature is the signature's first byte, and no signature is no message
+	// (PROTOCOL.md §9.2): each refused as the Go client refuses it.
 	fromA := a.line(b.addr, "66666666-2222-4333-8444-555555555551", "real, from A", 0)
-	fromASig := a.sign(b.addr, fromA)
+	fromASig := a.sign(fromA)
 	hidden := c.line(b.addr, "66666666-2222-4333-8444-555555555552", "hidden, from C", 0)
-	w.inject(b, "", fromA, fromASig, hidden, c.sign(b.addr, hidden))
+	w.inject(b, "", fromA, fromASig, hidden, c.sign(hidden))
 	if dr := b.recv(); !slices.Equal(dr.bodies(), []string{"real, from A"}) || strings.Contains(dr.said+strings.Join(dr.messages, ""), c.addr.String()) || b.has("peers/"+c.addr.String()) {
 		t.Errorf("a second signed envelope after the first one's signature: %v", dr)
 	}
@@ -426,7 +493,7 @@ func TestScriptRefusesForgedMessages(t *testing.T) {
 		w.inject(b, "", parts...)
 	}
 	refusals += 3
-	if dr := b.recv(); len(dr.messages) != 0 || dr.refused("malformed_message") != 3 || !strings.Contains(dr.said, "malformed_message: what was decrypted is not an envelope line and then a signature block") {
+	if dr := b.recv(); len(dr.messages) != 0 || dr.refused("invalid_envelope") != 1 || dr.refused("invalid_signature") != 1 || dr.refused("malformed_message") != 1 {
 		t.Errorf("a line before the envelope, a blank line before the signature, or no signature: %v", dr)
 	}
 	// The two refusals of A's genuine ciphertext share its hash, so one file.
@@ -453,13 +520,13 @@ func TestScriptRefusesForgedMessages(t *testing.T) {
 	// listed id with a line feed added is compared in jq, never through a
 	// shell variable, which drops it.
 	lf := a.line(b.addr, "77777777-2222-4333-8444-555555555551", "a from with a line feed", 0)
-	w.inject(b, "", lf, a.sign(b.addr, lf))
+	w.inject(b, "", lf, a.sign(lf))
 	w.listing(func(l *forge.Listed) { l.Messages[0].From = a.addr.String() + "\n" })
 	if dr := b.recv(); !slices.Equal(dr.bodies(), []string{"a from with a line feed"}) || w.srv.Count(b.addr) != 0 {
 		t.Errorf("A's message under a from with a line feed: %v", dr)
 	}
 	lfid := a.line(b.addr, "77777777-2222-4333-8444-555555555552", "an id with a line feed", 0)
-	w.inject(b, "", lfid, a.sign(b.addr, lfid))
+	w.inject(b, "", lfid, a.sign(lfid))
 	w.listing(func(l *forge.Listed) { l.Messages[0].ID += "\n" })
 	if dr := b.recv(); len(dr.messages) != 0 || w.srv.Count(b.addr) != 1 {
 		t.Errorf("a listed id with a line feed added was fetched as the id it was cut to: %v", dr)
@@ -506,38 +573,32 @@ func withLine(s []byte, n int, l string) []byte {
 	return []byte(strings.Join(ls, "\n"))
 }
 
-// stmt is a prekey statement and its signature.
-type stmt struct{ st, sig []byte }
+// stmt is a prekey statement, its signature, and the certificate beside it,
+// if its signer is a working key.
+type stmt struct{ st, sig, cert, csig []byte }
 
-// prekey is mailbox b's statement as the server holds it.
+// prekey is mailbox b's statement as the server holds it, with its current
+// certificate.
 func (w *world) prekey(b *shMailbox) stmt {
 	st, sig := w.srv.Prekey(b.addr)
-	return stmt{st, sig}
+	cert, csig := w.srv.CurrentCertificate(b.addr)
+	return stmt{st, sig, cert, csig}
 }
 
 // statement is a prekey statement for mailbox b, at serial, for key, until
-// notAfter, signed with the key file signer as ssh-keygen signs one, and naming
-// that signer's rank: a certificate's serial, and 0 for a bare key.
-func (w *world) statement(b *shMailbox, serial uint64, key, notAfter, signer string) stmt {
+// notAfter, signed by s, naming s's rank, with s's certificate beside it.
+func (w *world) statement(b *shMailbox, serial uint64, key, notAfter string, s signer) stmt {
 	w.t.Helper()
-	var rank uint64
-	if pub, _, _, _, err := ssh.ParseAuthorizedKey(mustRead(w.t, signer)); err == nil {
-		if cert, ok := pub.(*ssh.Certificate); ok {
-			rank = cert.Serial
-		}
-	}
-	st := fmt.Appendf(nil, "dromas-prekey-v1\n%s\n%d\n%d\n%s\n%s\n", b.addr, rank, serial, key, notAfter)
-	f := filepath.Join(w.t.TempDir(), "st")
-	if err := os.WriteFile(f, st, 0o600); err != nil {
-		w.t.Fatal(err)
-	}
-	sig := []byte((&shMailbox{w: w, dir: w.work}).must(fmt.Sprintf("ssh-keygen -q -Y sign -n dromas-prekey-v1:%s -f %s < %s", b.addr, signer, f)))
-	return stmt{st, sig}
+	st := fmt.Appendf(nil, "dromas-prekey-v1\n%s\n%d\n%d\n%s\n%s\n", b.addr, s.rank(), serial, key, notAfter)
+	return stmt{st, w.signWith(s, st), s.cert, s.csig}
 }
 
-// serving serves mailbox b's read with the statement given in place of its own.
+// serving serves mailbox b's read with the statement given in place of its
+// own, and the certificate beside it.
 func (w *world) serving(b *shMailbox, s stmt) {
-	w.reading(b.addr, func(br *protocol.MailboxResponse) { br.Prekey, br.PrekeySignature = s.st, s.sig })
+	w.reading(b.addr, func(br *protocol.MailboxResponse) {
+		br.Prekey, br.PrekeySignature, br.Certificate, br.CertificateSignature = s.st, s.sig, s.cert, s.csig
+	})
 }
 
 // The sender's checks: what a mailbox is served is checked before anything is
@@ -570,10 +631,10 @@ func TestScriptChecksTheMailboxItIsServed(t *testing.T) {
 	}
 	// First contact, the recipient's identity forged by the server: the
 	// operator's, with a statement its own working key signed for C's address.
-	opSt := w.statement(c, 99, op.recipient(), notAfter(), filepath.Join(op.dir, "work-cert.pub"))
+	opSt := w.statement(c, 99, op.recipient(), notAfter(), op.work)
 	opDoc := mustRead(t, filepath.Join(op.dir, "identity.doc"))
 	w.reading(c.addr, func(br *protocol.MailboxResponse) {
-		br.Identity, br.Prekey, br.PrekeySignature = opDoc, opSt.st, opSt.sig
+		br.Identity, br.Prekey, br.PrekeySignature, br.Certificate, br.CertificateSignature = opDoc, opSt.st, opSt.sig, opSt.cert, opSt.csig
 	})
 	refused("first contact, a server-forged identity for the recipient", d, c.addr.String(), "does not hash")
 	if d.has("peers/" + c.addr.String()) {
@@ -581,14 +642,10 @@ func TestScriptChecksTheMailboxItIsServed(t *testing.T) {
 	}
 	// A key holder's padded identity document hashes to its own address: an
 	// operator that serves it as a mailbox is refused it, so one key never gets a
-	// second address.
-	e := &shMailbox{w: w, dir: filepath.Join(w.work, "E")}
-	e.must(`mkdir -p "$DR"; cd "$DR"; ssh-keygen -q -t ed25519 -N '' -C '' -f identity; printf 'dromas-v1\n%s\n \n' "$(cut -d' ' -f1,2 identity.pub)" > identity.doc; { dr_address identity.doc; echo; } > address
-ssh-keygen -q -t ed25519 -N '' -C '' -f work; ssh-keygen -q -s identity -I dromas-cert-v1 -n "$(cat address)" -z 1 -V "$(date -u -d '1 hour ago' +%Y%m%d%H%M%SZ):$(date -u -d '64 days' +%Y%m%d%H%M%SZ)" -O clear work.pub
-age-keygen -pq -o agekey 2> /dev/null`)
-	e.addr = mustAddress(t, e.dir)
-	eSt := w.statement(e, 1, strings.TrimSpace(e.must(`age-keygen -y "$DR/agekey"`)), notAfter(), e.file("work-cert.pub"))
-	eDoc := []byte(e.read("identity.doc"))
+	// second address. Its own identity signs the statement.
+	eDoc := append(op.id.doc(t), " \n"...)
+	e := &shMailbox{w: w, addr: protocol.AddressOf(eDoc)}
+	eSt := w.statement(e, 1, op.recipient(), notAfter(), op.id)
 	w.srv.SetMiddle(func(rw http.ResponseWriter, r *http.Request, next http.Handler) {
 		if x, ok := forge.ReadOf(r); ok && x == e.addr {
 			fakeserver.WriteJSON(rw, http.StatusOK, protocol.MailboxResponse{Identity: eDoc, Prekey: eSt.st, PrekeySignature: eSt.sig})
@@ -596,21 +653,22 @@ age-keygen -pq -o agekey 2> /dev/null`)
 		}
 		next.ServeHTTP(rw, r)
 	})
-	refused("a padded identity document that hashes to its own address", a, e.addr.String(), "not a two-line identity document")
+	refused("a padded identity document that hashes to its own address", a, e.addr.String(), "is not an identity document")
 	if a.has("peers/" + e.addr.String()) {
 		t.Error("the padded identity was pinned")
 	}
 	// What B's identity could sign, with the server's help.
-	bi := b.file("identity")
+	bi := b.identity()
 	key := keyOf(string(st))
 	// A statement that verifies raises the floor, refused as expired or not
 	// (PROTOCOL.md §6); one with no valid not_after does not verify.
 	for _, c := range []struct {
-		what, notAfter, signer, want string
-		serial, floor                uint64
+		what, notAfter, want string
+		signer               signer
+		serial, floor        uint64
 	}{
-		{"a not_after of never", "never", bi, "no valid not_after", b1 + 9, b1},
-		{"an expired prekey, validly signed, at a higher serial", "2020-01-01T00:00:00Z", bi, "expired", b1 + 9, b1 + 9},
+		{"a not_after of never", "never", "no valid not_after", bi, b1 + 9, b1},
+		{"an expired prekey, validly signed, at a higher serial", "2020-01-01T00:00:00Z", "expired", bi, b1 + 9, b1 + 9},
 	} {
 		w.serving(b, w.statement(b, c.serial, key, c.notAfter, c.signer))
 		refused(c.what, a, b.addr.String(), c.want)

@@ -27,7 +27,7 @@ func TestScriptStopsEveryCommandOnRecordsThatDoNotMatchItsPrekeys(t *testing.T) 
 			p, q := w.mailbox(), w.mailbox()
 			q.must(`mkdir "$W/old" && cp "$DR/seen-keys" "$W/old/"`)
 			l := p.line(q.addr, "00000000-0000-4000-8000-0000000000e1", "pay invoice 14 once", 0)
-			ct := forge.Encrypt(t, w.srv, q.addr, l, p.sign(q.addr, l))
+			ct := forge.Encrypt(t, w.srv, q.addr, l, p.sign(l))
 			w.put(q, "", ct)
 			if d := q.recv(); d.rc != 0 || !slices.Equal(d.bodies(), []string{"pay invoice 14 once"}) {
 				t.Fatalf("the first delivery: %v", d)
@@ -62,7 +62,7 @@ func TestScriptInitRestoreAcknowledgesAndRenews(t *testing.T) {
 			w := newWorld(t)
 			p, q := w.mailbox(), w.mailbox()
 			l := p.line(q.addr, "00000000-0000-4000-8000-0000000000e2", "pay invoice 15 once", 0)
-			ct := forge.Encrypt(t, w.srv, q.addr, l, p.sign(q.addr, l))
+			ct := forge.Encrypt(t, w.srv, q.addr, l, p.sign(l))
 			w.put(q, "", ct)
 			if d := q.recv(); d.rc != 0 || len(d.messages) != 1 {
 				t.Fatalf("the first delivery: %v", d)

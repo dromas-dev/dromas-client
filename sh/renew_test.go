@@ -121,7 +121,7 @@ func TestScriptKeepsTheFloorOfAStatementRefusedAsEnded(t *testing.T) {
 	first := w.prekey(b)
 	n := b.num()
 	ended := time.Now().Add(-time.Minute).UTC().Format(protocol.TimeLayout)
-	w.serving(b, w.statement(b, n+1, w.operator().recipient(), ended, b.file("identity")))
+	w.serving(b, w.statement(b, n+1, w.operator().recipient(), ended, b.identity()))
 	if r := a.send(b.addr.String(), "to the ended statement"); r.rc == 0 || !strings.Contains(r.err, "expired") {
 		t.Fatalf("a later statement that has ended: %v", r)
 	}
@@ -143,7 +143,7 @@ func TestScriptSaysAStatementItDidNotMake(t *testing.T) {
 	w := newWorld(t)
 	a, b := w.mailbox(), w.mailbox()
 	n := b.num()
-	w.serving(b, w.statement(b, n+1, w.operator().recipient(), notAfter(), b.file("identity")))
+	w.serving(b, w.statement(b, n+1, w.operator().recipient(), notAfter(), b.identity()))
 	b.mustSend(a, "while it is served")
 	out := b.must("dr_rekey")
 	var said struct {

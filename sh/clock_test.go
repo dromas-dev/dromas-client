@@ -211,7 +211,7 @@ func TestScriptSendsAndReadsByItsClock(t *testing.T) {
 		t.Error("the kept pass was used after the clock went back")
 	}
 	l := p.line(q.addr, "00000000-0000-4000-8000-0000000000f1", "dated ahead", -3700*time.Second)
-	w.inject(q, "", l, p.sign(q.addr, l))
+	w.inject(q, "", l, p.sign(l))
 	if d := q.recv(); len(d.messages) != 0 || !strings.Contains(d.said, "message_not_yet_valid: sent_at is more than 60 minutes ahead") {
 		t.Errorf("sent_at more than an hour ahead of the reader's clock: %v", d)
 	}
@@ -238,7 +238,7 @@ func TestScriptKeepsItsReplaySetByItsClock(t *testing.T) {
 	w := newWorld(t)
 	p, q := w.mailbox(), w.mailbox()
 	l := p.line(q.addr, "00000000-0000-4000-8000-0000000000f2", "pay invoice 7 once", protocol.TTL-4*time.Minute)
-	sig := p.sign(q.addr, l)
+	sig := p.sign(l)
 	oid := w.inject(q, "", l, sig)
 	if d := q.recv(); d.rc != 0 || !slices.Equal(d.bodies(), []string{"pay invoice 7 once"}) {
 		t.Fatalf("the first delivery: %v", d)
@@ -272,7 +272,7 @@ func TestScriptStopsAfterItsStateIsLostAndAcceptsItsCost(t *testing.T) {
 	w := newWorld(t)
 	p, q := w.mailbox(), w.mailbox()
 	l := p.line(q.addr, "00000000-0000-4000-8000-0000000000f6", "pay invoice 8 once", 0)
-	ct := forge.Encrypt(t, w.srv, q.addr, l, p.sign(q.addr, l))
+	ct := forge.Encrypt(t, w.srv, q.addr, l, p.sign(l))
 	w.put(q, "", ct)
 	if d := q.recv(); d.rc != 0 || !slices.Equal(d.bodies(), []string{"pay invoice 8 once"}) {
 		t.Fatalf("the first delivery: %v", d)
@@ -290,7 +290,7 @@ func TestScriptStopsAfterItsStateIsLostAndAcceptsItsCost(t *testing.T) {
 		t.Fatalf("the server's copy after the state was lost: %v, want it delivered again", d)
 	}
 	now := p.line(q.addr, "00000000-0000-4000-8000-0000000002fa", "to the new prekey", 0)
-	w.inject(q, "", now, p.sign(q.addr, now))
+	w.inject(q, "", now, p.sign(now))
 	if d := q.recv(); !slices.Equal(d.bodies(), []string{"to the new prekey"}) {
 		t.Fatalf("a message to the restore's new prekey: %v", d)
 	}
@@ -304,7 +304,7 @@ func TestScriptAKeyUnderANameNoSerialDecryptsNothing(t *testing.T) {
 	w := newWorld(t)
 	p, q := w.mailbox(), w.mailbox()
 	l := p.line(q.addr, "00000000-0000-4000-8000-0000000000f9", "pay invoice 10 once", 0)
-	ct := forge.Encrypt(t, w.srv, q.addr, l, p.sign(q.addr, l))
+	ct := forge.Encrypt(t, w.srv, q.addr, l, p.sign(l))
 	w.put(q, "", ct)
 	if d := q.recv(); d.rc != 0 || !slices.Equal(d.bodies(), []string{"pay invoice 10 once"}) {
 		t.Fatalf("the first delivery: %v", d)
@@ -328,7 +328,7 @@ func TestScriptAKeyMountedDuringADrainDecryptsNothingUntilNamed(t *testing.T) {
 	w := newWorld(t)
 	p, q := w.mailbox(), w.mailbox()
 	l := p.line(q.addr, "00000000-0000-4000-8000-0000000000fa", "pay invoice 11 once", 0)
-	ct := forge.Encrypt(t, w.srv, q.addr, l, p.sign(q.addr, l))
+	ct := forge.Encrypt(t, w.srv, q.addr, l, p.sign(l))
 	id := w.put(q, "", ct)
 	if d := q.recv(); d.rc != 0 || !slices.Equal(d.bodies(), []string{"pay invoice 11 once"}) {
 		t.Fatalf("the first delivery: %v", d)

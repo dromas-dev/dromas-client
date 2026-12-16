@@ -32,7 +32,7 @@ func TestScriptInitOfAMailboxThatHoldsItsOwnRevocationSignsNothing(t *testing.T)
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	for _, f := range []string{"identity", "identity.pub", "identity.doc", "address"} {
+	for _, f := range []string{"identity", "identity.doc", "address"} {
 		if err := os.WriteFile(filepath.Join(dir, f), mustRead(t, filepath.Join(a.Dir(), f)), 0o600); err != nil {
 			t.Fatal(err)
 		}

@@ -13,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/ssh"
-
 	"github.com/dromas-dev/dromas-client/client"
 	"github.com/dromas-dev/dromas-client/internal/fakeserver"
 	"github.com/dromas-dev/dromas-client/protocol"
@@ -71,7 +69,7 @@ func slicesEqual(a, b []string) bool {
 // as its identity signs it.
 func scriptRevocation(t *testing.T, dir string) *protocol.Revocations {
 	t.Helper()
-	key, err := ssh.ParsePrivateKey(mustRead(t, filepath.Join(dir, "identity")))
+	key, err := protocol.ParseKey(mustRead(t, filepath.Join(dir, "identity")))
 	if err != nil {
 		t.Fatal(err)
 	}

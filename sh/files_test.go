@@ -61,8 +61,8 @@ func newestKey(t *testing.T, dir string) string {
 
 // A mailbox restored from its identity alone, in an empty directory, renews at a
 // server that still holds it and at one that forgot it, as the README
-// restores a mailbox: the script makes its directories, identity.pub,
-// identity.doc and the same address from the identity (#231, #243), a message
+// restores a mailbox: the script makes its directories, identity.doc and
+// the same address from the identity (#231, #243), a message
 // sent to it is delivered, and init on it then rewrites none of them.
 func TestTheScriptRestoresAMailboxFromItsIdentityAlone(t *testing.T) {
 	t.Parallel()
@@ -117,9 +117,6 @@ func TestTheScriptRestoresAMailboxFromItsIdentityAlone(t *testing.T) {
 			if string(mustRead(t, filepath.Join(dir, f))) != string(mustRead(t, filepath.Join(lost, f))) {
 				t.Errorf("forgotten %v: the restored mailbox's %s is not the lost machine's", forgotten, f)
 			}
-		}
-		if !exists(filepath.Join(dir, "identity.pub")) {
-			t.Errorf("forgotten %v: the restored mailbox has no identity.pub", forgotten)
 		}
 		g, err := client.Init(ctx, t.TempDir(), client.Options{Base: srv.URL})
 		if err != nil {
@@ -229,10 +226,11 @@ func TestInitMakesTheIdentityFilesUnderTheLock(t *testing.T) {
 }
 
 // The document the mailbox's files are made from is checked before it is
-// written: an identity.pub out of form, where identity.doc is to be made
-// again, is refused, and the mailbox keeps its address, where it would
-// otherwise take the hash of what that file holds.
-func TestAnIdentityPubOutOfFormIsRefused(t *testing.T) {
+// written: an identity key of another type, ML-DSA-65's, where identity.doc
+// is to be made again, is refused, and the mailbox keeps its address, where
+// it would otherwise take the hash of a document of a type no client
+// verifies.
+func TestAnIdentityOfAnotherTypeIsRefused(t *testing.T) {
 	t.Parallel()
 	need(t, append(scriptTools, "curl")...)
 	srv := fakeserver.New(t, time.Now)
@@ -245,11 +243,14 @@ func TestAnIdentityPubOutOfFormIsRefused(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "identity.doc")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "identity.pub"), []byte("ssh-ed25519 not-a-key\n"), 0o600); err != nil {
-		t.Fatal(err)
+	if out, err := exec.Command("openssl", "genpkey", "-algorithm", "ML-DSA-65", "-provparam", "ml-dsa.output_formats=seed-only", "-out", filepath.Join(dir, "identity")).CombinedOutput(); err != nil {
+		t.Fatal(string(out))
 	}
-	if _, err := bash(t, env, "dr_rekey"); err == nil || !strings.Contains(err.Error(), "identity.pub is not a key an identity document holds") {
-		t.Errorf("a renewal with identity.pub out of form: %v", err)
+	if _, err := bash(t, env, "dr_rekey"); err == nil || !strings.Contains(err.Error(), "this mailbox's identity is not an ML-DSA-87 key") {
+		t.Errorf("a renewal with an identity of another type: %v", err)
+	}
+	if exists(filepath.Join(dir, "identity.doc")) {
+		t.Error("a document of the other type was written")
 	}
 	if got := string(mustRead(t, filepath.Join(dir, "address"))); got != was {
 		t.Errorf("the mailbox's address became %q", got)
@@ -257,8 +258,8 @@ func TestAnIdentityPubOutOfFormIsRefused(t *testing.T) {
 }
 
 // unsigned is the shell that cuts dr_prekey short once its key is made: an
-// ssh-keygen that signs no prekey statement, and verifies one as ever.
-const unsigned = `ssh-keygen(){ case "$*" in *"-Y sign "*dromas-prekey-v1*) return 1 ;; esac; command ssh-keygen "$@"; }` + "\n"
+// openssl that signs no prekey statement, and does all else as ever.
+const unsigned = `openssl(){ case "$*" in *"-sign "*"/prekeys/"*) return 1 ;; esac; command openssl "$@"; }` + "\n"
 
 // A prekey's key file that a crash left empty, before the sync after
 // age-keygen, is no key: init and a renewal make it again, as the Go client
@@ -306,22 +307,16 @@ func TestAPrekeyKeyACrashLeftEmptyIsMadeAgain(t *testing.T) {
 	}
 }
 
-// An identity a crash left empty, with its identity.pub, before init's sync
-// is no key: nothing was registered with it, and init makes it again, as the
-// Go client does (#238).
+// An identity a crash left empty before init's sync is no key: nothing was
+// registered with it, and init makes it again, as the Go client does (#238).
 func TestAnInitCrashedBeforeItsIdentityIsSyncedRegisters(t *testing.T) {
 	t.Parallel()
 	need(t, append(scriptTools, "curl")...)
 	srv := fakeserver.New(t, time.Now)
 	dir := t.TempDir()
 	env := []string{"DR_HOME=" + dir, "DR_SERVER_URL=" + srv.URL}
-	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", filepath.Join(dir, "identity")).CombinedOutput(); err != nil {
-		t.Fatal(string(out))
-	}
-	for _, f := range []string{"identity", "identity.pub"} {
-		if err := os.Truncate(filepath.Join(dir, f), 0); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(filepath.Join(dir, "identity"), nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := bash(t, env, "dr_init"); err != nil {
 		t.Errorf("init after a crash that emptied the identity: %v", err)
@@ -547,7 +542,7 @@ func TestAKeptMessageFileIsWrittenBesideAndMoved(t *testing.T) {
 func TestAddrNeedsAMailbox(t *testing.T) {
 	t.Parallel()
 	need(t, append(scriptTools, "curl")...)
-	needEveryType(t)
+	need(t, scriptTools...)
 	srv := fakeserver.New(t, time.Now)
 	command := func(home string, args ...string) (string, string, int) {
 		t.Helper()
@@ -604,7 +599,7 @@ func TestTheScriptRefusesAMailboxOthersCanReach(t *testing.T) {
 		{"identity", 0o640, true},
 		{"identity", 0o602, true},
 		{"identity", 0o610, true},
-		{"identity.pub", 0o644, false},
+		{"identity.doc", 0o644, false},
 	} {
 		f := b.file(c.name)
 		fi, err := os.Stat(f)

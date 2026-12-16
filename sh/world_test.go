@@ -2,6 +2,7 @@ package sh_test
 
 import (
 	"bytes"
+	"crypto/mldsa"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -287,22 +288,49 @@ func (d drain) refused(code string) int {
 type operator struct {
 	dir  string
 	addr protocol.Address
+	id   signer // its identity
+	work signer // a working key under a certificate its identity made, serial 1
 }
 
-// operator makes the world's operator once.
+// operator makes the world's operator once: its identity (keyed), a
+// working key under its certificate, and an age key.
 func (w *world) operator() *operator {
 	w.opOnce.Do(func() {
-		o := &operator{dir: filepath.Join(w.work, "op")}
-		b := &shMailbox{w: w, dir: o.dir}
-		b.must(`mkdir -p "$DR"; cd "$DR"
-ssh-keygen -q -t ed25519 -N '' -C '' -f identity; printf 'dromas-v1\n%s\n' "$(cut -d' ' -f1,2 identity.pub)" > identity.doc; { dr_address identity.doc; echo; } > address
-ssh-keygen -q -t ed25519 -N '' -C '' -f work
-ssh-keygen -q -s identity -I dromas-cert-v1 -n "$(cat address)" -z 1 -V "$(date -u -d '1 hour ago' +%Y%m%d%H%M%SZ):$(date -u -d '64 days' +%Y%m%d%H%M%SZ)" -O clear work.pub
-age-keygen -pq -o agekey 2> /dev/null; age-keygen -y agekey > recipient`)
-		o.addr = mustAddress(w.t, o.dir)
+		m := w.keyed(filepath.Join(w.work, "op"))
+		m.must(`cd "$DR"; age-keygen -pq -o agekey 2> /dev/null; age-keygen -y agekey > recipient`)
+		o := &operator{dir: m.dir, addr: m.addr, id: m.identity()}
+		o.work = w.certifyBy(o.id, o.addr, 1)
 		w.op = o
 	})
 	return w.op
+}
+
+// keyed is a mailbox's identity alone in the directory dir, made as a client
+// makes one and never registered: its key file, the PKCS #8 of a seed, its
+// identity document and its address.
+func (w *world) keyed(dir string) *shMailbox {
+	w.t.Helper()
+	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	id, err := protocol.NewIdentity(key.PublicKey())
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	file, err := protocol.MarshalKey(key)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		w.t.Fatal(err)
+	}
+	for name, b := range map[string][]byte{"identity": file, "identity.doc": id.Document(), "address": []byte(id.Address().String() + "\n")} {
+		if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	return &shMailbox{w: w, dir: dir, addr: id.Address()}
 }
 
 // recipient is the operator's own age key, as a prekey line holds one.
