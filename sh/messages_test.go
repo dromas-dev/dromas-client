@@ -445,7 +445,7 @@ func TestScriptRefusesForgedMessages(t *testing.T) {
 		t.Errorf("the operator's message under a from it made up, with a newline: %v", dr)
 	}
 	w.honest()
-	if out := b.must(`grep -rqs '^\*' "$DR/peers" "$DR/signers" && echo planted || true`); out != "" {
+	if out := b.must(`grep -rqsI '^\*' "$DR/peers" "$DR/signers" && echo planted || true`); out != "" {
 		t.Error("a signer line was built from a from the server made up")
 	}
 	// A's genuine ciphertext, listed as C's: a replay of A's, whoever the list
