@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/mldsa"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"os"
 	"os/exec"
@@ -46,7 +47,7 @@ func mldsaOpenSSL(t *testing.T) {
 // mldsa/sig/bad-*; openssl reads each document's SubjectPublicKeyInfo and
 // writes it back byte for byte, and gives each address from its document; and
 // each key file goes from OpenSSL to Go and from Go to OpenSSL as the same
-// bytes, each side verifying what the other signs with it. Nothing from this
+// PKCS #8, byte for byte, each side verifying what the other signs with it. Nothing from this
 // package reads a vector here but where Go is the other side.
 func TestMLDSAVectorsByOpenSSL(t *testing.T) {
 	mldsaOpenSSL(t)
@@ -163,9 +164,25 @@ func TestMLDSAVectorsByOpenSSL(t *testing.T) {
 
 	t.Run("keys", func(t *testing.T) {
 		msg := write(t, "text.txt", file(t, "sig/text.txt"))
+		// seedOnly is the PKCS #8 openssl writes for the key file at path, in
+		// its seed-only form, as DER: OpenSSL on Windows writes PEM with CRLF
+		// line ends, so the key is compared, not its PEM text (that the PEM
+		// files are byte for byte alike is TestMLDSAKeysAreACVPs').
+		seedOnly := func(t *testing.T, path string) ([]byte, error) {
+			t.Helper()
+			return run(t, nil, "pkey", "-in", path, "-provparam", "ml-dsa.output_formats=seed-only", "-outform", "DER")
+		}
+		pkcs8 := func(t *testing.T, file []byte) []byte {
+			t.Helper()
+			block, _ := pem.Decode(file)
+			if block == nil {
+				t.Fatal("not PEM")
+			}
+			return block.Bytes
+		}
 		for _, m := range mailboxes {
 			// OpenSSL to Go: the key file OpenSSL wrote is the one Go writes for
-			// the key it reads there, and OpenSSL writes it back as it is.
+			// the key it reads there, and OpenSSL writes the same PKCS #8 for it.
 			pemFile := filepath.Join(dir, m, "key.pem")
 			key, err := ParseMLDSAKey(file(t, m+"/key.pem"))
 			if err != nil {
@@ -174,8 +191,8 @@ func TestMLDSAVectorsByOpenSSL(t *testing.T) {
 			if again, err := MarshalMLDSAKey(key); err != nil || !bytes.Equal(again, file(t, m+"/key.pem")) {
 				t.Errorf("%s: Go writes another key file than OpenSSL's: %v", m, err)
 			}
-			if again, err := run(t, nil, "pkey", "-in", pemFile, "-provparam", "ml-dsa.output_formats=seed-only"); err != nil || !bytes.Equal(again, file(t, m+"/key.pem")) {
-				t.Errorf("%s: openssl writes its key file back as another: %v", m, err)
+			if again, err := seedOnly(t, pemFile); err != nil || !bytes.Equal(again, pkcs8(t, file(t, m+"/key.pem"))) {
+				t.Errorf("%s: openssl writes another PKCS #8 for its key file: %v", m, err)
 			}
 			// Go verifies what OpenSSL signs with it, hedged.
 			sig, err := run(t, nil, "pkeyutl", "-sign", "-rawin", "-inkey", pemFile, "-in", msg)
@@ -206,8 +223,8 @@ func TestMLDSAVectorsByOpenSSL(t *testing.T) {
 		if err != nil || !bytes.Equal(pub, der) {
 			t.Errorf("openssl reads another public key from Go's key file: %v", err)
 		}
-		if again, err := run(t, nil, "pkey", "-in", goKey, "-provparam", "ml-dsa.output_formats=seed-only"); err != nil || !bytes.Equal(again, goFile) {
-			t.Errorf("openssl writes Go's key file back as another: %v", err)
+		if again, err := seedOnly(t, goKey); err != nil || !bytes.Equal(again, pkcs8(t, goFile)) {
+			t.Errorf("openssl writes another PKCS #8 for Go's key file: %v", err)
 		}
 		goSPKI := write(t, "go.spki", der)
 		sig, err := SignMLDSA(key, file(t, "sig/text.txt"))
@@ -230,7 +247,7 @@ func TestMLDSAVectorsByOpenSSL(t *testing.T) {
 		}
 		// The form ParseMLDSAKey refuses, OpenSSL's default, is A's key: the
 		// setting the refusal names writes it as A's key file.
-		if again, err := run(t, nil, "pkey", "-in", filepath.Join(dir, "key", "bad-seed-and-expanded.pem"), "-provparam", "ml-dsa.output_formats=seed-only"); err != nil || !bytes.Equal(again, file(t, "a/key.pem")) {
+		if again, err := seedOnly(t, filepath.Join(dir, "key", "bad-seed-and-expanded.pem")); err != nil || !bytes.Equal(again, pkcs8(t, file(t, "a/key.pem"))) {
 			t.Errorf("openssl does not write key/bad-seed-and-expanded.pem as A's key file: %v", err)
 		}
 	})
