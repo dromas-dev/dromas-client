@@ -19,19 +19,14 @@ func TestVectorRevocation(t *testing.T) {
 	if id, err := VerifyRevocation(a.Address(), doc, read(t, "a/revoke.sig")); err != nil || id.Address() != a.Address() {
 		t.Errorf("a/revoke.sig: %v", err)
 	}
-	signer, _ := vectorKey(t, "a")
-	got, err := SignRevocation(signer, a.Address())
-	if err != nil || !bytes.Equal(got, read(t, "a/revoke.sig")) {
-		t.Errorf("SignRevocation differs from a/revoke.sig: %v\n%s", err, got)
+	// One Go makes, hedged, is another signature of the same statement, and a
+	// revocation as this one is.
+	got, err := SignRevocation(vectorKey(t, "a"), a.Address())
+	if err != nil || bytes.Equal(got, read(t, "a/revoke.sig")) {
+		t.Fatalf("SignRevocation: %v", err)
 	}
-
-	// Mailbox C's identity is a P-256 key: its revocation is checked the same way.
-	c := vectorIdentity(t, "c")
-	if !bytes.Equal(RevocationStatement(c.Address()), read(t, "c/revoke.txt")) {
-		t.Error("RevocationStatement differs from c/revoke.txt")
-	}
-	if _, err := VerifyRevocation(c.Address(), read(t, "c/identity.doc"), read(t, "c/revoke.sig")); err != nil {
-		t.Errorf("c/revoke.sig: %v", err)
+	if _, err := VerifyRevocation(a.Address(), doc, got); err != nil {
+		t.Errorf("a revocation Go signed: %v", err)
 	}
 }
 
@@ -52,7 +47,8 @@ func TestVectorBadRevocations(t *testing.T) {
 	}
 	// The working key's signature is good under its certificate, which is why
 	// it has to be refused by rule and not by luck.
-	if s, err := VerifySigned(a, read(t, "a/revoke.txt"), read(t, "revoke/bad-by-a-working-key.sig"), RevokeNamespace(a.Address()), vectorNow(t)); err != nil || s.Identity() {
+	st, sig := vectorCert(t, "a/work")
+	if s, err := VerifySigned(a, read(t, "a/revoke.txt"), read(t, "revoke/bad-by-a-working-key.sig"), st, sig, vectorNow(t)); err != nil || s.Identity() {
 		t.Errorf("revoke/bad-by-a-working-key.sig is not a good signature under A's certificate, so it tests nothing: %v", err)
 	}
 
@@ -77,7 +73,7 @@ func TestVectorBadRevocations(t *testing.T) {
 
 	// An identity of a key type this build does not verify says so: nothing
 	// it signed can be checked here.
-	other := read(t, "identity/unsupported-type.doc")
+	other := read(t, "mldsa/identity/unsupported-ml-dsa-65.doc")
 	if _, err := VerifyRevocation(Address(sha512.Sum384(other)), other, read(t, "a/revoke.sig")); !errors.Is(err, ErrIdentityType) {
 		t.Errorf("a document of another key type: %v", err)
 	}

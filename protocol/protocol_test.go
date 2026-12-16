@@ -2,7 +2,6 @@ package protocol
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"regexp"
@@ -13,7 +12,7 @@ import (
 )
 
 func TestParseAddress(t *testing.T) {
-	good := "d_EGIfCV9Wqn1ltBM3ZVmUcIhspECsXYkOmBzHju6bCr5h-W3G_sCxNGEl9Saqx8fg" // testdata/vectors/a/address
+	good := "d_cQWI5V637Kkg9AWjpdQkdGQyyZkFBoODbEzV6vzi1iDBJKlKd-EoytTEpyyvY4eD" // testdata/vectors/a/address
 	a, err := ParseAddress(good)
 	if err != nil || a.String() != good || len(good) != AddressLen {
 		t.Fatalf("ParseAddress(%q) = %v, %v", good, a, err)
@@ -51,41 +50,6 @@ func TestParseAddress(t *testing.T) {
 	var got struct{ A Address }
 	if err := json.Unmarshal([]byte(`{"A":"`+good[2:]+`"}`), &got); err == nil {
 		t.Error("JSON accepted an address without its form")
-	}
-}
-
-// Armor writes a blob as ssh-keygen does, in lines of armorWidth, and
-// Dearmor takes a signature only so: the armor written any other way is
-// refused, however its base64 reads (PROTOCOL.md §3.2). The sig/ vectors
-// hold each form of the blob.
-func TestArmor(t *testing.T) {
-	armored := read(t, "a/prekey-1.txt.sig")
-	blob, err := Dearmor(armored)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(Armor(blob), armored) {
-		t.Fatal("Armor does not write a/prekey-1.txt.sig as ssh-keygen wrote it")
-	}
-	for _, line := range strings.Split(strings.TrimSuffix(string(armored), "\n"), "\n") {
-		if len(line) > armorWidth {
-			t.Errorf("a line longer than %d", armorWidth)
-		}
-	}
-	for name, in := range map[string][]byte{
-		"CRLF after BEGIN":     bytes.Replace(armored, []byte("-----\n"), []byte("-----\r\n"), 1),
-		"CRLF lines":           bytes.ReplaceAll(armored, []byte("\n"), []byte("\r\n")),
-		"junk after END":       append(bytes.Clone(armored), "junk"...),
-		"no newline after END": bytes.TrimSuffix(armored, []byte("\n")),
-		"other line lengths":   []byte(armorBegin + strings.Join(splitEvery(b64(blob), 64), "\n") + "\n" + armorEnd + "\n"),
-		"junk before":          append([]byte("x"), armored...),
-		"no END":               bytes.TrimSuffix(armored, []byte(armorEnd+"\n")),
-		"END not on a line":    bytes.Replace(armored, []byte("\n"+armorEnd), []byte(armorEnd), 1),
-		"wrong type":           bytes.Replace(armored, []byte("SIGNATURE-----\n"), []byte("SIGNATURX-----\n"), 1),
-	} {
-		if got, err := Dearmor(in); err == nil || got != nil {
-			t.Errorf("%s: taken", name)
-		}
 	}
 }
 
@@ -259,15 +223,6 @@ func TestNewMsgID(t *testing.T) {
 			t.Fatalf("bad or repeated msg_id %q", id)
 		}
 		seen[id] = true
-	}
-}
-
-func TestNewIdentityRejectsSmallOrder(t *testing.T) {
-	if _, err := NewIdentity(make(ed25519.PublicKey, 32)); err == nil {
-		t.Error("accepted a small-order key")
-	}
-	if _, err := NewIdentity(make(ed25519.PublicKey, 31)); err == nil {
-		t.Error("accepted a 31-byte key")
 	}
 }
 

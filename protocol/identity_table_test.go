@@ -1,33 +1,46 @@
 package protocol
 
 import (
+	"bytes"
+	"crypto/mldsa"
+	"crypto/x509"
+	"encoding/hex"
 	"os"
 	"regexp"
-	"slices"
+	"strings"
 	"testing"
 )
 
-// The types every mailbox must take are exactly the table of PROTOCOL.md §4.1, so a
-// type added without its optional mark does not become one every server posts to
-// mailboxes that cannot read it.
+// The one type every mailbox must take is the spec's: the prefix PROTOCOL.md
+// §4.1 gives an ML-DSA-87 SubjectPublicKeyInfo, in its ABNF, is the one
+// crypto/x509 writes, and the document it makes is IdentitySize bytes, the
+// size §4.1 states. So a type added here without the spec, or the spec's
+// changed without the code, fails.
 func TestTheMandatoryTypesAreTheSpecsTable(t *testing.T) {
 	spec, err := os.ReadFile("../PROTOCOL.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var table []string
-	for _, m := range regexp.MustCompile("(?m)^\\| `([a-z0-9@.-]+)` \\| [0-9]+ bytes \\| the ").FindAllSubmatch(spec, -1) {
-		table = append(table, string(m[1]))
+	m := regexp.MustCompile(`(?m)^mldsa87-spki += %x([0-9A-F.]+)\n +%x([0-9A-F.]+) 2592OCTET$`).FindSubmatch(spec)
+	if m == nil {
+		t.Fatal("PROTOCOL.md §4.1 has no mldsa87-spki rule of a prefix and 2592OCTET")
 	}
-	var mandatory []string
-	for _, kt := range IdentityTypes() {
-		if !identityTypes[kt].optional {
-			mandatory = append(mandatory, kt)
-		}
+	prefix, err := hex.DecodeString(strings.ReplaceAll(string(m[1])+string(m[2]), ".", ""))
+	if err != nil {
+		t.Fatal(err)
 	}
-	slices.Sort(table)
-	slices.Sort(mandatory)
-	if len(table) == 0 || !slices.Equal(table, mandatory) {
-		t.Errorf("§4.1 defines %v, and the code takes %v from every sender", table, mandatory)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(key.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(der, prefix) || len(der) != len(prefix)+mldsa.MLDSA87PublicKeySize {
+		t.Errorf("§4.1's prefix is %x, and crypto/x509 writes %x", prefix, der[:len(der)-mldsa.MLDSA87PublicKeySize])
+	}
+	if !strings.Contains(string(spec), "`D` is exactly 2,624 bytes") || IdentitySize != 2624 {
+		t.Errorf("§4.1 states another size of D than IdentitySize, %d", IdentitySize)
 	}
 }

@@ -12,7 +12,7 @@ import (
 // bytes, the first 32 of them every document's, whose address is its SHA-384,
 // and which is its own key's document written again. A refusal is
 // ErrIdentityFormat or ErrIdentityType, never both, with no identity beside it.
-func FuzzParseMLDSAIdentity(f *testing.F) {
+func FuzzParseIdentity(f *testing.F) {
 	seeds(f, "mldsa/identity/*.doc", "mldsa/*/identity.doc")
 	prefix := read(f, "mldsa/a/identity.doc")[:32]
 	f.Fuzz(func(t *testing.T, doc []byte) {
@@ -46,7 +46,7 @@ func FuzzParseMLDSAIdentity(f *testing.F) {
 // ParseKey takes only a key file in its one form, the file
 // MarshalKey writes for the key it gives, with nothing after it. A
 // refusal is errKeyFile, with no key beside it.
-func FuzzParseMLDSAKey(f *testing.F) {
+func FuzzParseKey(f *testing.F) {
 	seeds(f, "mldsa/*/key.pem", "mldsa/key/*.pem")
 	f.Fuzz(func(t *testing.T, file []byte) {
 		key, err := ParseKey(file)

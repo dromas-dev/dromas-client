@@ -2,17 +2,11 @@ package protocol
 
 import (
 	"bytes"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/dromas-dev/dromas-client/sshsig"
-	"golang.org/x/crypto/ssh"
 )
 
 // A revocation of certificates is the identity's own signature over an exact
@@ -29,14 +23,19 @@ func TestVectorRevokedCertificates(t *testing.T) {
 	if err != nil || top.Through != MaxSerial || !top.Revokes(MaxSerial) {
 		t.Fatalf("revoked/ok-through-the-highest: %+v, %v", top, err)
 	}
-	// What this code builds and signs is what ssh-keygen signed.
-	signer, _ := vectorKey(t, "a")
+	// What this code builds is what generate.sh signed, and a signature it
+	// makes, hedged, is another revocation of the same.
 	built, err := NewRevokedCertificates(a.Address(), 4)
 	if err != nil || !bytes.Equal(built.Statement(), read(t, "revoked/ok-through-4.txt")) {
 		t.Fatalf("NewRevokedCertificates differs from the vector: %v\n%s", err, built.Statement())
 	}
-	if sig, err := SignRevokedCertificates(signer, built); err != nil || !bytes.Equal(sig, read(t, "revoked/ok-through-4.sig")) {
-		t.Errorf("SignRevokedCertificates differs from ssh-keygen's: %v", err)
+	if sig, err := SignRevokedCertificates(vectorKey(t, "a"), built); err != nil {
+		t.Error(err)
+	} else if _, err := VerifyRevokedCertificates(a.Address(), doc, built.Statement(), sig); err != nil {
+		t.Errorf("a revocation of certificates Go signed: %v", err)
+	}
+	if !bytes.Equal(vectorSign(t, vectorKey(t, "a"), built.Statement()), read(t, "revoked/ok-through-4.sig")) {
+		t.Error("revoked/ok-through-4.sig is not A's identity's deterministic signature")
 	}
 
 	bad := glob(t, "revoked/bad-*.txt")
@@ -51,14 +50,13 @@ func TestVectorRevokedCertificates(t *testing.T) {
 	}
 	// Controls: the working key's signature is good under A's certificate,
 	// and each malformed one carries a good signature of A's identity, so it
-	// is the rule and the form that refuse them. (A working key's signature
-	// in this namespace is over Ed25519's bound too: a working key signs no
-	// revocation, so its signatures here are no part of the bound.)
-	if err := sshsig.Verify(vectorCertificate(t, "a/work-cert.pub"), read(t, "revoked/bad-by-a-working-key.txt"), armoredBlob(t, read(t, "revoked/bad-by-a-working-key.sig")), RevokedCertsNamespace(a.Address())); err != nil {
+	// is the rule and the form that refuse them.
+	st, sig := vectorCert(t, "a/work")
+	if _, err := VerifySigned(a, read(t, "revoked/bad-by-a-working-key.txt"), read(t, "revoked/bad-by-a-working-key.sig"), st, sig, vectorNow(t)); err != nil {
 		t.Errorf("revoked/bad-by-a-working-key.sig is not a good signature under A's certificate, so it tests nothing: %v", err)
 	}
 	for _, name := range []string{"bad-a-list", "bad-a-second-serial", "bad-crlf", "bad-no-serial", "bad-another-address", "bad-serial-zero", "bad-no-final-newline", "bad-nul"} {
-		if err := Verify(a, read(t, "revoked/"+name+".txt"), read(t, "revoked/"+name+".sig"), RevokedCertsNamespace(a.Address())); err != nil {
+		if err := Verify(a.PublicKey(), read(t, "revoked/"+name+".txt"), read(t, "revoked/"+name+".sig")); err != nil {
 			t.Errorf("revoked/%s.sig is not A's signature over it, so the vector tests nothing: %v", name, err)
 		}
 	}
@@ -95,70 +93,26 @@ func TestRevokedCertificatesAreBuiltInOneForm(t *testing.T) {
 	}
 }
 
-// A working key's signature is no revocation of its identity's certificates, by
-// a check of its own: the signature here is within the bound, in the one form and
-// good by VerifySigned, so only verifying under the identity's bare key refuses
-// it. It is made under a P-256 identity's certificate, which is shorter than an
-// sk-ecdsa one's by the bytes a security key adds, so it is within the bound
-// whatever its r and s.
-func TestAWorkingKeysSignatureWithinTheBoundRevokesNoCertificates(t *testing.T) {
+// A working key's signature is no revocation of its identity's certificates,
+// by a check of its own: the signature here is good by VerifySigned under its
+// certificate, so only verifying under the identity's bare key refuses it.
+func TestAWorkingKeysSignatureRevokesNoCertificates(t *testing.T) {
 	t.Parallel()
-	b := p256Mailbox(t)
+	b := newCertMailbox(t)
 	now := time.Date(2026, 10, 13, 12, 0, 0, 0, time.UTC)
 	r, err := NewRevokedCertificates(b.id.Address(), 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cert, err := NewCertificate(b.id, b.identity, b.work.PublicKey(), 3, now, testLifetime)
+	cert := b.certify(t, 3, now)
+	sig, err := Sign(b.work, r.Statement())
 	if err != nil {
 		t.Fatal(err)
 	}
-	signer, err := cert.Signer(b.work)
-	if err != nil {
-		t.Fatal(err)
-	}
-	namespace := RevokedCertsNamespace(b.id.Address())
-	sig, err := Sign(signer, r.Statement(), namespace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := VerifySigned(b.id, r.Statement(), sig, namespace, now); err != nil {
+	if _, err := VerifySigned(b.id, r.Statement(), sig, cert.Statement(), cert.Signature(), now); err != nil {
 		t.Fatalf("the signature is to be good by every rule but whose it is: %v", err)
 	}
 	if got, err := VerifyRevokedCertificates(b.id.Address(), b.id.Document(), r.Statement(), sig); !errors.Is(err, ErrRevokedCertificates) {
 		t.Errorf("a working key's signature, taken as a revocation of its certificates: %+v, %v", got, err)
-	}
-}
-
-// An identity of type P-256 signs a revocation of its
-// certificates as it signs one of its address, and the revocation is as
-// bound to its address under one as under Ed25519.
-func TestAP256IdentityRevokesCertificates(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signer, err := ssh.NewSignerFromKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, err := IdentityOf(signer.PublicKey())
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := NewRevokedCertificates(id.Address(), 2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sig, err := SignRevokedCertificates(signer, r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := VerifyRevokedCertificates(id.Address(), id.Document(), r.Statement(), sig); err != nil || !got.Revokes(2) || got.Revokes(3) {
-		t.Fatalf("a P-256 identity's revocation: %+v, %v", got, err)
-	}
-	a := vectorIdentity(t, "a")
-	if _, err := VerifyRevokedCertificates(a.Address(), read(t, "a/identity.doc"), r.Statement(), sig); !errors.Is(err, ErrRevokedCertificates) {
-		t.Errorf("another identity's revocation, taken for A: %v", err)
 	}
 }

@@ -286,7 +286,9 @@ func verifyPrekey(id *Identity, statement, signature, certificate, certificateSi
 			return nil, errRankSigner
 		}
 		if now != nil {
-			return c, c.ValidAt(*now)
+			if err := c.checkAt(*now); err != nil {
+				return nil, err
+			}
 		}
 		return c, nil
 	})

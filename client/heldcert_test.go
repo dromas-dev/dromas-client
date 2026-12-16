@@ -287,7 +287,7 @@ func TestARequestsLowestSerialIsAboveEveryCertificateSerialTheMailboxKnowsOf(t *
 			if err != nil {
 				t.Fatal(err)
 			}
-			serial := protocol.SerialAt(e.clock.Now().Add(time.Hour), r.LowestSerial-1)
+			serial := requestSerial(t, r)
 			file := filepath.Join(t.TempDir(), "request.cert.sig")
 			if err := os.WriteFile(file, certify(t, holder, r), 0o600); err != nil {
 				t.Fatal(err)
