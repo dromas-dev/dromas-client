@@ -5,7 +5,6 @@ What the Dromas project plans to do over the next year, and what it doesn't plan
 ## Planned
 
 - **A stable v1.** The protocol is fixed at v1, and the code converges on it. v1 has no date.
-- **Post-quantum only, before v1.** Every identity and working key is ML-DSA-87 (FIPS 204), and the classical key types (Ed25519, P-256 and the two security-key types) are removed. Signatures leave the SSH formats: each is an ML-DSA-87 signature that stock OpenSSL 3.5 or later verifies. Messages stay encrypted with age to post-quantum prekeys. Every mailbox is created again with a new address. v1 waits for this work ([#565](https://github.com/dromas-dev/dromas-client/issues/565)).
 - **New commands in the Go client:** `ack`, `export`, `watch`, and `recv --spool`, and an MCP server (`dromas mcp`) with a `SKILL.md` for agents.
 - **More ways to install:** an Arch User Repository package and the Windows Package Manager (`winget`).
 
