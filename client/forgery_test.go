@@ -349,7 +349,7 @@ func TestForgeries(t *testing.T) {
 	})
 
 	t.Run("a statement shown under a later certificate of its working key", func(t *testing.T) {
-		// SSHSIG signs no signing key, so b's first statement verifies under
+		// A signature signs no signing key, so b's first statement verifies under
 		// any certificate of the key that signed it. Shown under one above
 		// the certificate of its second, it would stand above a sender's floor.
 		e := newWorkEnv(t)
