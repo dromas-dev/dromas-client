@@ -1,9 +1,9 @@
 package client_test
 
 import (
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"errors"
+	"github.com/dromas-dev/dromas-client/internal/forge"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,7 +17,6 @@ import (
 	"github.com/dromas-dev/dromas-client/client"
 	"github.com/dromas-dev/dromas-client/internal/fakeserver"
 	"github.com/dromas-dev/dromas-client/protocol"
-	"golang.org/x/crypto/ssh"
 )
 
 // The certificates a mailbox whose identity is kept elsewhere holds, and
@@ -43,14 +42,17 @@ func TestAMailboxWhoseIdentityIsKeptElsewhereSignsNothingUnderACertificateAnothe
 		t.Fatal(err)
 	}
 	p.Rank, p.Serial, p.Key = n, n+5, k.Recipient().String()
-	sig, err := protocol.Sign(workerAt(t, b, n), p.Statement(), protocol.PrekeyNamespace(b.Address()))
+	sig, err := protocol.Sign(workerAt(t, b, n).Key, p.Statement())
 	if err != nil {
 		t.Fatal(err)
 	}
 	served := []byte(p.Statement())
 	e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if r.Method == http.MethodGet && r.URL.Path == mailboxPath(b) {
-			e.serve(w, r, next, func(m *protocol.MailboxResponse) { m.Prekey, m.PrekeySignature = served, sig })
+			e.serve(w, r, next, func(m *protocol.MailboxResponse) {
+				m.Prekey, m.PrekeySignature = served, sig
+				m.Certificate, m.CertificateSignature = workerAt(t, b, n).Cert.Statement(), workerAt(t, b, n).Cert.Signature()
+			})
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -86,8 +88,10 @@ func TestAStatementWaitingUnderACertificateAnotherHoldsIsNotSent(t *testing.T) {
 					return
 				}
 				if v := thief.Load(); v != nil && r.Method == http.MethodGet && r.URL.Path == mailboxPath(b) {
-					s := v.([2][]byte)
-					e.serve(w, r, next, func(m *protocol.MailboxResponse) { m.Prekey, m.PrekeySignature = s[0], s[1] })
+					s := v.([4][]byte)
+					e.serve(w, r, next, func(m *protocol.MailboxResponse) {
+						m.Prekey, m.PrekeySignature, m.Certificate, m.CertificateSignature = s[0], s[1], s[2], s[3]
+					})
 					return
 				}
 				next.ServeHTTP(w, r)
@@ -106,11 +110,12 @@ func TestAStatementWaitingUnderACertificateAnotherHoldsIsNotSent(t *testing.T) {
 				t.Fatal(err)
 			}
 			p.Rank, p.Serial, p.Key = n, n+1, k.Recipient().String()
-			sig, err := protocol.Sign(workerAt(t, b, n), p.Statement(), protocol.PrekeyNamespace(b.Address()))
+			by := workerAt(t, b, n)
+			sig, err := protocol.Sign(by.Key, p.Statement())
 			if err != nil {
 				t.Fatal(err)
 			}
-			thief.Store([2][]byte{[]byte(p.Statement()), sig})
+			thief.Store([4][]byte{[]byte(p.Statement()), sig, by.Cert.Statement(), by.Cert.Signature()})
 			e.clock.Add(25 * time.Hour)
 			if res, _ := b.Receive(t.Context()); res == nil || res.NotMade == nil || !res.NotMade.OwnCertificate {
 				t.Fatalf("recv shown a statement under its own certificate that it did not make: %+v", res)
@@ -154,46 +159,38 @@ func TestACertificateForARequestMadeBeforeARevocationOnlyItsServerHoldsIsRefused
 	if err != nil {
 		t.Fatal(err)
 	}
-	rsig, err := protocol.SignRevokedCertificates(holder, rc)
+	rsig, err := protocol.SignRevokedCertificates(holder.Key, rc)
 	if err != nil {
 		t.Fatal(err)
 	}
 	publish(t, e, &protocol.Revocations{Identity: b.Identity().Document(), RevokedCertificates: rc.Statement(), RevokedCertificatesSignature: rsig})
 	serial := protocol.SerialAt(e.clock.Now(), r.LowestSerial-1)
-	p, err := b.InstallCertificate(t.Context(), certify(t, b, holder, r, serial, e.clock.Now()))
+	p, err := b.InstallCertificate(t.Context(), certify(t, holder, r))
 	var refused *client.RefusedError
 	if !errors.As(err, &refused) || !strings.Contains(err.Error(), "revoked certificates above those the request knew of") {
 		t.Fatalf("an install under a request's working key made before a revocation: %+v, %v; want its refusal", p, err)
 	}
-	if exists(workFile(b, serial, "-cert.pub")) || signsUnder(t, b) != first {
+	if exists(workFile(b, serial, ".cert")) || signsUnder(t, b) != first {
 		t.Errorf("the refused certificate %d is kept, or the mailbox signs under %d, not %d", serial, signsUnder(t, b), first)
 	}
 }
 
 // A certificate that runs longer than its server takes, though no longer
-// than the protocol's maximum, installs; the server refuses the renewal under
-// it, and recv renews on under the certificate in use (PROTOCOL.md §12.7;
-// #939 item 11).
+// than the protocol's maximum, as one requested before the server's maximum
+// shrank, installs; the server refuses the renewal under it, and recv renews
+// on under the certificate in use (PROTOCOL.md §12.7; #939 item 11).
 func TestACertificateLongerThanItsServerTakesLeavesRecvRenewingUnderTheOneInUse(t *testing.T) {
 	t.Parallel()
 	e := newWorkEnv(t)
-	e.srv.SetPolicy(protocol.ServerDocument{MaxCertificateLifetime: uint64((30*24*time.Hour + time.Hour) / time.Second)})
+	e.srv.SetPolicy(protocol.ServerDocument{MaxCertificateLifetime: uint64((40 * 24 * time.Hour) / time.Second)})
 	b, holder, _ := keptElsewhere(t, e)
 	first := numberOf(t, b)
 	r, err := b.RequestCertificate(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	work, _, _, _, err := ssh.ParseAuthorizedKey([]byte(r.WorkingKey))
-	if err != nil {
-		t.Fatal(err)
-	}
-	serial := protocol.SerialAt(e.clock.Now(), r.LowestSerial-1)
-	c, err := protocol.NewCertificate(b.Identity(), holder, work, serial, e.clock.Now(), 40*24*time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, err := b.InstallCertificate(t.Context(), ssh.MarshalAuthorizedKey(c.PublicKey()))
+	e.srv.SetPolicy(protocol.ServerDocument{MaxCertificateLifetime: uint64((30*24*time.Hour + time.Hour) / time.Second)})
+	p, err := b.InstallCertificate(t.Context(), certify(t, holder, r))
 	if code := client.Code(err); code != protocol.CodeCertificateLifetimeTooLong {
 		t.Fatalf("an install of a 40-day certificate at a 30-day server: %+v, %v; want its server's %s", p, err, protocol.CodeCertificateLifetimeTooLong)
 	}
@@ -204,32 +201,27 @@ func TestACertificateLongerThanItsServerTakesLeavesRecvRenewingUnderTheOneInUse(
 }
 
 // The owner's certificate lifetime is for the certificates the mailbox
-// makes: a certificate its identity holder makes for longer, within what the
-// server takes, installs (PROTOCOL.md §5.2).
+// makes: a certificate requested for longer, before the owner's lifetime was
+// set lower, within what the server takes, installs (PROTOCOL.md §7).
 func TestACertificateLongerThanTheOwnersLifetimeButNotTheServersInstalls(t *testing.T) {
 	t.Parallel()
 	e := newWorkEnv(t)
 	b, holder, _ := keptElsewhere(t, e)
-	r, err := b.RequestCertificate(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
 	opt := e.opts()
-	opt.CertificateLifetime = 20 * 24 * time.Hour
+	opt.CertificateLifetime = 30 * 24 * time.Hour
 	x, err := client.Open(b.Dir(), opt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	work, _, _, _, err := ssh.ParseAuthorizedKey([]byte(r.WorkingKey))
+	r, err := x.RequestCertificate(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	serial := protocol.SerialAt(e.clock.Now(), r.LowestSerial-1)
-	c, err := protocol.NewCertificate(b.Identity(), holder, work, serial, e.clock.Now(), 30*24*time.Hour)
-	if err != nil {
+	opt.CertificateLifetime = 20 * 24 * time.Hour
+	if x, err = client.Open(b.Dir(), opt); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := x.InstallCertificate(t.Context(), ssh.MarshalAuthorizedKey(c.PublicKey())); err != nil || p.Rank != serial {
+	if p, err := x.InstallCertificate(t.Context(), certify(t, holder, r)); err != nil || p.Rank != requestSerial(t, r) {
 		t.Fatalf("an install of a 30-day certificate where the owner's lifetime is 20 days: %+v, %v", p, err)
 	}
 }
@@ -275,9 +267,9 @@ func TestARequestsLowestSerialIsAboveEveryCertificateSerialTheMailboxKnowsOf(t *
 		name string
 		// known leaves the mailbox knowing of a serial above the one in use,
 		// and returns it.
-		known func(t *testing.T, e *env, b *client.Mailbox, holder ssh.Signer) uint64
+		known func(t *testing.T, e *env, b *client.Mailbox, holder forge.Signer) uint64
 	}{
-		{"a renewal's number", func(t *testing.T, e *env, b *client.Mailbox, _ ssh.Signer) uint64 {
+		{"a renewal's number", func(t *testing.T, e *env, b *client.Mailbox, _ forge.Signer) uint64 {
 			e.clock.Add(time.Hour)
 			crash(t, e, b, "rekey", "renewal begun", protocol.Address{})
 			raw, ok := b.Record(t, "renewal")
@@ -290,37 +282,30 @@ func TestARequestsLowestSerialIsAboveEveryCertificateSerialTheMailboxKnowsOf(t *
 			}
 			return n
 		}},
-		{"a certificate held", func(t *testing.T, e *env, b *client.Mailbox, holder ssh.Signer) uint64 {
+		{"a certificate held", func(t *testing.T, e *env, b *client.Mailbox, holder forge.Signer) uint64 {
 			r, err := b.RequestCertificate(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
 			serial := protocol.SerialAt(e.clock.Now().Add(time.Hour), r.LowestSerial-1)
-			file := filepath.Join(t.TempDir(), "request-cert.pub")
-			if err := os.WriteFile(file, certify(t, b, holder, r, serial, e.clock.Now()), 0o600); err != nil {
+			file := filepath.Join(t.TempDir(), "request.cert.sig")
+			if err := os.WriteFile(file, certify(t, holder, r), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			crashTo(t, e, b.Dir(), "cert install", "certificate installed", file)
 			return serial
 		}},
-		{"a certificate its server serves", func(t *testing.T, e *env, b *client.Mailbox, holder ssh.Signer) uint64 {
-			_, key, err := ed25519.GenerateKey(rand.Reader)
-			if err != nil {
-				t.Fatal(err)
-			}
-			stranger, err := ssh.NewSignerFromKey(key)
+		{"a certificate its server serves", func(t *testing.T, e *env, b *client.Mailbox, holder forge.Signer) uint64 {
+			stranger, err := mldsa.GenerateKey(mldsa.MLDSA87())
 			if err != nil {
 				t.Fatal(err)
 			}
 			serial := numberOf(t, b) + 3600
-			cert, err := protocol.NewCertificate(b.Identity(), holder, stranger.PublicKey(), serial, e.clock.Now(), testCertLife)
+			cert, err := protocol.NewCertificate(b.Identity(), holder.Key, stranger.PublicKey(), serial, e.clock.Now(), testCertLife)
 			if err != nil {
 				t.Fatal(err)
 			}
-			signer, err := ssh.NewCertSigner(cert.PublicKey().(*ssh.Certificate), stranger)
-			if err != nil {
-				t.Fatal(err)
-			}
+			signer := forge.Signer{Key: stranger, Cert: cert}
 			st, _ := e.srv.Prekey(b.Address())
 			p, err := protocol.ParsePrekey(st)
 			if err != nil {
@@ -331,13 +316,13 @@ func TestARequestsLowestSerialIsAboveEveryCertificateSerialTheMailboxKnowsOf(t *
 				t.Fatal(err)
 			}
 			p.Rank, p.Serial, p.Key = serial, serial, k.Recipient().String()
-			sig, err := protocol.Sign(signer, p.Statement(), protocol.PrekeyNamespace(b.Address()))
+			sig, err := protocol.Sign(signer.Key, p.Statement())
 			if err != nil {
 				t.Fatal(err)
 			}
 			e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 				if r.Method == http.MethodGet && r.URL.Path == mailboxPath(b) {
-					fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: b.Identity().Document(), Prekey: p.Statement(), PrekeySignature: sig})
+					fakeserver.WriteJSON(w, http.StatusOK, signer.Served(b.Identity().Document(), p.Statement(), sig))
 					return
 				}
 				next.ServeHTTP(w, r)

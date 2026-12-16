@@ -21,7 +21,6 @@ import (
 	"github.com/dromas-dev/dromas-client/client"
 	"github.com/dromas-dev/dromas-client/internal/fakeserver"
 	"github.com/dromas-dev/dromas-client/protocol"
-	"golang.org/x/crypto/ssh"
 )
 
 // A crash is a mailbox's process killed between two of the steps at which a
@@ -310,11 +309,11 @@ func TestANewInitKilledOnceItsKeyIsWrittenWritesIdentityPubAgain(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			key, _, _, _, err := ssh.ParseAuthorizedKey(pub)
+			key, err := protocol.ParsePublicKey(pub)
 			if err != nil {
 				t.Fatalf("identity.pub: %v", err)
 			}
-			if !bytes.Equal(key.Marshal(), b.Identity().PublicKey().Marshal()) {
+			if !key.Equal(b.Identity().PublicKey()) {
 				t.Fatal("identity.pub is not the identity key's")
 			}
 			whole(t, e, b, a)
@@ -483,7 +482,7 @@ func TestARemedyPassingOverAKilledRenewalDropsWhatItLeft(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the renewal under way: %q, %v", raw, err)
 	}
-	files := []string{prekeyFile(x, left, ".agekey"), workFile(x, left, ""), workFile(x, left, ".pub"), workFile(x, left, "-cert.pub")}
+	files := []string{prekeyFile(x, left, ".agekey"), workFile(x, left, ""), workFile(x, left, ".pub"), workFile(x, left, ".cert")}
 	for _, f := range files {
 		if !exists(f) {
 			t.Fatalf("the killed renewal left no %s", f)
@@ -543,13 +542,13 @@ func TestItsOwnStatementUnderAnotherCertificateIsNoRenewalTaken(t *testing.T) {
 	if !ok {
 		t.Fatalf("the mailbox keeps no statement %d", took)
 	}
-	sig, err := protocol.Sign(stolen, st, protocol.PrekeyNamespace(x.Address()))
+	sig, err := protocol.Sign(stolen.Key, st)
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if r.Method == http.MethodGet && r.URL.Path == mailboxPath(x) {
-			fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: x.Identity().Document(), Prekey: st, PrekeySignature: sig})
+			fakeserver.WriteJSON(w, http.StatusOK, stolen.Served(x.Identity().Document(), st, sig))
 			return
 		}
 		next.ServeHTTP(w, r)

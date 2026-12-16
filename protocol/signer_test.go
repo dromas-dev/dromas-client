@@ -1,98 +1,65 @@
 package protocol
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
-
-	"github.com/dromas-dev/dromas-client/sshsig"
-	"golang.org/x/crypto/ssh"
 )
 
-// rewrap is blob, an SSHSIG, with its signing key replaced by key: SSHSIG
-// signs no signing-key field, so whoever holds a signature can write one.
-func rewrap(t *testing.T, blob, key []byte) []byte {
-	t.Helper()
-	const head = len("SSHSIG") + 4 // then the signing key, as a string
-	r := wireReader(blob[head:])
-	if _, ok := r.string(); !ok {
-		t.Fatal("no signing key in the blob")
-	}
-	out := appendWireString(append([]byte{}, blob[:head]...), key)
-	return append(out, r...)
-}
-
-// VerifySigned takes a signature by either form a mailbox signs with, for an
-// identity of either type: the identity's own key, byte for byte, which ranks
-// 0, or a working key under a certificate the identity made, which ranks at
-// its serial. Holding the signer to a revocation of certificates is Admits'.
-func TestVerifySignedTakesEitherForm(t *testing.T) {
+// VerifySigned takes a signature by the identity where no certificate comes
+// with it, and one by the working key of the certificate that does, and
+// refuses each other pairing: a certificate without its signature, the
+// identity's signature under a certificate, the working key's with none, and
+// a signature of another length before anything is verified (PROTOCOL.md
+// §5.4).
+func TestVerifySignedFindsTheSignerByWhatComesWithIt(t *testing.T) {
 	t.Parallel()
+	b := newCertMailbox(t)
 	now := time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
-	for _, b := range []certMailbox{newCertMailbox(t), p256Mailbox(t)} {
-		name := b.id.Type()
-		msg, ns := []byte("a statement\n"), PrekeyNamespace(b.id.Address())
-		own, err := Sign(b.identity, msg, ns)
-		if err != nil {
-			t.Fatal(err)
+	c := b.certify(t, 9, now)
+	msg := []byte("{}\n")
+	byID, err := Sign(b.identity, msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byWork, err := Sign(b.work, msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, err := VerifySigned(b.id, msg, byID, nil, nil, now); err != nil || !s.Identity() || s.Rank() != 0 {
+		t.Errorf("the identity's: %v", err)
+	}
+	if s, err := VerifySigned(b.id, msg, byWork, c.Statement(), c.Signature(), now); err != nil || s.Identity() || s.Rank() != 9 {
+		t.Errorf("the working key's under its certificate: %v", err)
+	}
+	for name, try := range map[string]func() error{
+		"the working key's, with no certificate": func() error { _, err := VerifySigned(b.id, msg, byWork, nil, nil, now); return err },
+		"the identity's, under a certificate":    func() error { _, err := VerifySigned(b.id, msg, byID, c.Statement(), c.Signature(), now); return err },
+		"a certificate without its signature":    func() error { _, err := VerifySigned(b.id, msg, byWork, c.Statement(), nil, now); return err },
+		"a certificate's signature without it":   func() error { _, err := VerifySigned(b.id, msg, byWork, nil, c.Signature(), now); return err },
+		"a signature a byte longer":              func() error { _, err := VerifySigned(b.id, msg, append(byID, 0), nil, nil, now); return err },
+		"another message":                        func() error { _, err := VerifySigned(b.id, []byte("[]\n"), byID, nil, nil, now); return err },
+		"under a certificate that has ended": func() error {
+			_, err := VerifySigned(b.id, msg, byWork, c.Statement(), c.Signature(), c.NotAfter())
+			return err
+		},
+		"under another identity's certificate": func() error {
+			o := newCertMailbox(t)
+			_, err := VerifySigned(o.id, msg, byWork, c.Statement(), c.Signature(), now)
+			return err
+		},
+	} {
+		if err := try(); err == nil {
+			t.Errorf("%s: taken", name)
 		}
-		s, err := VerifySigned(b.id, msg, own, ns, now)
-		if err != nil || !s.Identity() || s.Rank() != 0 || s.Certificate() != nil {
-			t.Fatalf("%s: the identity's own signature: %+v, %v", name, s, err)
-		}
-		cert, err := NewCertificate(b.id, b.identity, b.work.PublicKey(), 1_800_000_000, now, testLifetime)
-		if err != nil {
-			t.Fatal(err)
-		}
-		certified, err := cert.Signer(b.work)
-		if err != nil {
-			t.Fatal(err)
-		}
-		under, err := Sign(certified, msg, ns)
-		if err != nil {
-			t.Fatal(err)
-		}
-		s, err = VerifySigned(b.id, msg, under, ns, now)
-		if err != nil || s.Identity() || s.Rank() != 1_800_000_000 || s.Certificate().Serial() != cert.Serial() {
-			t.Fatalf("%s: a working key's signature under its certificate: %v", name, err)
-		}
-		// The identity's form is its key, byte for byte: another mailbox's
-		// identity is neither form for this one.
-		other := newCertMailbox(t)
-		stranger, err := Sign(other.identity, msg, ns)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := VerifySigned(b.id, msg, stranger, ns, now); !errors.Is(err, ErrCertificate) {
-			t.Errorf("%s: another identity's own signature: %v", name, err)
-		}
-		// Either form holds for its message and namespace alone.
-		for _, sig := range [][]byte{own, under} {
-			if _, err := VerifySigned(b.id, []byte("another statement\n"), sig, ns, now); err == nil {
-				t.Errorf("%s: verified over another message", name)
-			}
-			if _, err := VerifySigned(b.id, msg, sig, MessageNamespace(b.id.Address()), now); err == nil {
-				t.Errorf("%s: verified in another namespace", name)
-			}
-		}
-		// A certificate is checked at now; the identity's own signature has no dates.
-		if _, err := VerifySigned(b.id, msg, under, ns, cert.NotAfter()); !errors.Is(err, ErrCertificateEnded) {
-			t.Errorf("%s: under a certificate that has ended: %v", name, err)
-		}
-		if _, err := VerifySigned(b.id, msg, own, ns, LastDate); err != nil {
-			t.Errorf("%s: the identity's own signature at the last date: %v", name, err)
-		}
+	}
+	if _, err := VerifySigned(b.id, msg, byID[1:], c.Statement(), []byte("x"), now); !errors.Is(err, ErrSignatureSize) {
+		t.Errorf("a short signature under a certificate that does not verify: %v, want the length refused first", err)
 	}
 }
 
-// A verifier takes the identity's signature always, and a certificate above
-// the revocation of certificates it holds for the address, every certificate
-// where it holds none (PROTOCOL.md §5): a revocation of certificates never
-// covers the identity, whatever it runs through.
 func TestAdmitsTakesTheIdentityAndACertificateAboveTheRevocation(t *testing.T) {
 	t.Parallel()
 	b := newCertMailbox(t)
@@ -135,136 +102,24 @@ func TestAdmitsTakesTheIdentityAndACertificateAboveTheRevocation(t *testing.T) {
 	}
 }
 
-// A certificate's own signature is part of a signature's one form: Dearmor
-// refuses one with r not minimal, before anything asks whose certificate it is.
-func TestACertificatesOwnSignatureIsInItsOneForm(t *testing.T) {
-	t.Parallel()
-	b := p256Mailbox(t)
-	cert, err := NewCertificate(b.id, b.identity, b.work.PublicKey(), 3, time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC), testLifetime)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signer, err := cert.Signer(b.work)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sig, err := Sign(signer, []byte("a statement\n"), "dromas-test-v1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	blob, err := Dearmor(sig)
-	if err != nil {
-		t.Fatalf("a certificate's own signature in its one form: %v", err)
-	}
-	c := cert.PublicKey().(*ssh.Certificate)
-	rs := wireReader(c.Signature.Blob)
-	r, okR := rs.string()
-	s, okS := rs.string()
-	if !okR || !okS {
-		t.Fatal("no r and s in the certificate's signature")
-	}
-	wide := *c
-	wide.Signature = &ssh.Signature{Format: c.Signature.Format, Blob: appendWireString(appendWireString(nil, append([]byte{0}, r...)), s)}
-	armored := Armor(rewrap(t, blob, wide.Marshal()))
-	if len(armored) > MaxSignature {
-		t.Fatalf("%d bytes is over the bound, which would refuse it for its length", len(armored))
-	}
-	if _, err := Dearmor(armored); err == nil || !strings.Contains(err.Error(), "one form") {
-		t.Errorf("r with a zero byte before it: %v", err)
-	}
-}
-
-// The re-wrap: SSHSIG signs no signing-key field, so the identity's own
-// signature, rank 0, verifies under a certificate of the identity's own key at
-// any serial: above a revocation of certificates, and above every statement
-// the identity signed by (c, p), a rank it does not have. A certified key is
-// never the identity's key (PROTOCOL.md §5), and that alone refuses it.
-func TestTheIdentitysSignatureRewrappedInACertificateIsRefused(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
-	for _, b := range []certMailbox{newCertMailbox(t), p256Mailbox(t)} {
-		name := b.id.Type()
-		msg, ns := []byte("a statement\n"), PrekeyNamespace(b.id.Address())
-		own, err := Sign(b.identity, msg, ns)
-		if err != nil {
-			t.Fatal(err)
-		}
-		held, err := NewRevokedCertificates(b.id.Address(), 5)
-		if err != nil {
-			t.Fatal(err)
-		}
-		signer, err := VerifySigned(b.id, msg, own, ns, now)
-		if err != nil || signer.Rank() != 0 || Admits(held, signer) != nil {
-			t.Fatalf("%s: control: the identity's own signature, rank 0, with a revocation through 5 held: %v, %v", name, err, Admits(held, signer))
-		}
-		cert := &ssh.Certificate{
-			Key:             b.identity.PublicKey(),
-			Serial:          9,
-			CertType:        ssh.UserCert,
-			KeyId:           CertificateKeyID,
-			ValidPrincipals: []string{b.id.Address().String()},
-			ValidAfter:      uint64(now.Add(-MaxSkew).Unix()),
-			ValidBefore:     uint64(now.Add(testLifetime).Unix()),
-		}
-		if err := cert.SignCert(rand.Reader, b.identity); err != nil {
-			t.Fatal(err)
-		}
-		blob, err := Dearmor(own)
-		if err != nil {
-			t.Fatal(err)
-		}
-		wrapped := rewrap(t, blob, cert.Marshal())
-		// Control: the signature verifies under the certificate it now names.
-		if err := sshsig.Verify(cert, msg, wrapped, ns); err != nil {
-			t.Fatalf("%s: control: the re-wrapped signature does not verify under its certificate: %v", name, err)
-		}
-		// Refused: for its certificate, or, a P-256 key being longer than
-		// a working key, as over MaxSignature first.
-		if s, err := VerifySigned(b.id, msg, Armor(wrapped), ns, now); err == nil || len(Armor(wrapped)) <= MaxSignature && !errors.Is(err, ErrCertificate) {
-			t.Errorf("%s: the identity's signature re-wrapped at serial 9: %v, %v", name, s, err)
-		}
-		if _, err := CheckCertificate(b.id, cert, now); !errors.Is(err, ErrCertificate) {
-			t.Errorf("%s: a certificate of the identity's own key: %v", name, err)
-		}
-	}
-}
-
-// A statement stands in its mailbox's order by (c, p): its signer's rank,
-// then its own serial (PROTOCOL.md §5). PrekeyOrder reads a bare signing key
-// as rank 0 and names the signer by the SHA-256 of its key's wire bytes,
-// verifying nothing: the rank is the signing key's, whatever the rank line says.
+// A prekey statement's order is its rank line, then its serial, and the
+// certificate beside it tells two certificates of one serial apart; nothing
+// is verified (PROTOCOL.md §5.3).
 func TestPrekeyOrderIsTheSignersRankThenTheSerial(t *testing.T) {
 	t.Parallel()
-	b := newCertMailbox(t)
-	now := time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
-	st := func(serial uint64) []byte {
-		return []byte(fmt.Sprintf("%s\n%s\n99\n%d\nage1pq1x\n2026-12-01T00:00:00Z\n", PrekeyTag, b.id.Address(), serial))
+	st := func(rank, serial uint64) []byte {
+		return []byte(fmt.Sprintf("%s\nx\n%d\n%d\nage1pq1x\n2026-12-01T00:00:00Z\n", PrekeyTag, rank, serial))
 	}
-	cert, err := NewCertificate(b.id, b.identity, b.work.PublicKey(), 1_800_000_000, now, testLifetime)
-	if err != nil {
-		t.Fatal(err)
+	if o, err := PrekeyOrder(st(0, 7), nil); err != nil || o != (Order{Serial: 7}) {
+		t.Errorf("the identity's: %+v, %v", o, err)
 	}
-	certified, err := cert.Signer(b.work)
-	if err != nil {
-		t.Fatal(err)
+	cert := []byte("a certificate's statement")
+	if o, err := PrekeyOrder(st(1_800_000_000, 7), cert); err != nil || o != (Order{Rank: 1_800_000_000, Serial: 7, Signer: sha256.Sum256(cert)}) {
+		t.Errorf("a certificate's: %+v, %v", o, err)
 	}
-	for _, c := range []struct {
-		name   string
-		signer ssh.Signer
-		key    ssh.PublicKey
-		rank   uint64
-	}{
-		{"the identity", b.identity, b.identity.PublicKey(), 0},
-		{"a certificate", certified, cert.PublicKey(), 1_800_000_000},
-		{"a bare working key, which VerifyPrekey refuses", b.work, b.work.PublicKey(), 0},
-	} {
-		sig, err := Sign(c.signer, st(7), PrekeyNamespace(b.id.Address()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		o, err := PrekeyOrder(st(7), sig)
-		if err != nil || o != (Order{Rank: c.rank, Serial: 7, Signer: sha256.Sum256(c.key.Marshal())}) {
-			t.Errorf("%s: %+v, %v", c.name, o, err)
+	for _, bad := range [][]byte{[]byte("dromas-prekey-v1\nx\n01\n7\n"), []byte("dromas-prekey-v1\nx\n0\n0\n"), []byte("x")} {
+		if _, err := PrekeyOrder(bad, nil); err == nil {
+			t.Errorf("%q: ordered", bad)
 		}
 	}
 	for _, c := range []struct {
@@ -281,6 +136,55 @@ func TestPrekeyOrderIsTheSignersRankThenTheSerial(t *testing.T) {
 	} {
 		if got := c.o.Less(c.p); got != c.less {
 			t.Errorf("(%d, %d) < (%d, %d): %v", c.o.Rank, c.o.Serial, c.p.Rank, c.p.Serial, got)
+		}
+	}
+}
+
+// A prekey statement names its signer on line 3 (PROTOCOL.md §5.2): rank 0
+// with no certificate beside it, and otherwise the certificate whose serial is
+// the rank. VerifyPrekey refuses every other pairing, and takes these two.
+func TestAPrekeyStatementsRankIsItsSigners(t *testing.T) {
+	t.Parallel()
+	b := newCertMailbox(t)
+	now := time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
+	c := b.certify(t, 9, now)
+	key := testPrekeyRecipient(t)
+	st := func(rank uint64) []byte {
+		return (&Prekey{Address: b.id.Address(), Rank: rank, Serial: 1, Key: key, NotAfter: now.Add(time.Hour)}).Statement()
+	}
+	sign := func(k certMailbox, work bool, m []byte) []byte {
+		key := k.identity
+		if work {
+			key = k.work
+		}
+		sig, err := Sign(key, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sig
+	}
+	if _, s, err := VerifyPrekey(b.id, st(0), sign(b, false, st(0)), nil, nil, now); err != nil || !s.Identity() {
+		t.Errorf("rank 0 by the identity: %v", err)
+	}
+	if _, s, err := VerifyPrekey(b.id, st(9), sign(b, true, st(9)), c.Statement(), c.Signature(), now); err != nil || s.Rank() != 9 {
+		t.Errorf("rank 9 under certificate 9: %v", err)
+	}
+	for name, try := range map[string]func() error{
+		"rank 0 with a certificate": func() error {
+			_, _, err := VerifyPrekey(b.id, st(0), sign(b, true, st(0)), c.Statement(), c.Signature(), now)
+			return err
+		},
+		"rank 9 with none": func() error {
+			_, _, err := VerifyPrekey(b.id, st(9), sign(b, false, st(9)), nil, nil, now)
+			return err
+		},
+		"rank 8 under certificate 9": func() error {
+			_, _, err := VerifyPrekey(b.id, st(8), sign(b, true, st(8)), c.Statement(), c.Signature(), now)
+			return err
+		},
+	} {
+		if err := try(); err == nil {
+			t.Errorf("%s: taken", name)
 		}
 	}
 }

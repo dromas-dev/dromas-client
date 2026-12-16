@@ -3,8 +3,7 @@ package client_test
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -13,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +21,6 @@ import (
 	"github.com/dromas-dev/dromas-client/internal/fakeserver"
 	"github.com/dromas-dev/dromas-client/internal/forge"
 	"github.com/dromas-dev/dromas-client/protocol"
-	"golang.org/x/crypto/ssh"
 )
 
 // A server can list a from beside each message, a member PROTOCOL.md §11.11
@@ -170,7 +169,7 @@ func TestForgeries(t *testing.T) {
 		// carries A's identity document and says it is from A. The signature
 		// is good. The certificate is the forger's.
 		line := e.line(a.Identity().Document(), a.Address(), b.Address(), "from A, says the forger")
-		e.seal(b, line, forge.Sign(t, worker(t, o), line, b.Address()))
+		e.seal(b, forge.Sign(t, worker(t, o), line)...)
 		refusedFor(t, receive(t, b), protocol.RefusedInvalidSignature, "not signed under a certificate of the sender's identity")
 		if pinnedPeer(b, a.Address()) {
 			t.Fatal("a sender whose signature did not verify was pinned")
@@ -182,7 +181,7 @@ func TestForgeries(t *testing.T) {
 		a, b, c := e.mailbox(), e.mailbox(), e.mailbox()
 		genuine := e.line(a.Identity().Document(), a.Address(), b.Address(), "real, from A")
 		hidden := e.line(c.Identity().Document(), c.Address(), b.Address(), "hidden, from C")
-		id := e.seal(b, genuine, forge.Sign(t, worker(t, a), genuine, b.Address()), hidden, forge.Sign(t, worker(t, c), hidden, b.Address()))
+		id := e.seal(b, slices.Concat(forge.Sign(t, worker(t, a), genuine), forge.Sign(t, worker(t, c), hidden))...)
 		res := receive(t, b)
 		if len(res.Delivered) != 1 {
 			t.Fatalf("delivered %d, refused %v", len(res.Delivered), res.Refused)
@@ -206,9 +205,10 @@ func TestForgeries(t *testing.T) {
 		e := newEnv(t)
 		a, b, c := e.mailbox(), e.mailbox(), e.mailbox()
 		st, sig := e.srv.Prekey(c.Address())
+		cst, csig := e.srv.CurrentCertificate(c.Address())
 		e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 			if r.Method == http.MethodGet && r.URL.Path == "/v1/"+b.Address().String() {
-				fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: c.Identity().Document(), Prekey: st, PrekeySignature: sig})
+				fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: c.Identity().Document(), Prekey: st, PrekeySignature: sig, Certificate: cst, CertificateSignature: csig})
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -225,9 +225,10 @@ func TestForgeries(t *testing.T) {
 		e := newEnv(t)
 		a, b, c := e.mailbox(), e.mailbox(), e.mailbox()
 		st, sig := e.srv.Prekey(c.Address())
+		cst, csig := e.srv.CurrentCertificate(c.Address())
 		e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 			if r.Method == http.MethodGet && r.URL.Path == "/v1/"+b.Address().String() {
-				fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: b.Identity().Document(), Prekey: st, PrekeySignature: sig})
+				fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: b.Identity().Document(), Prekey: st, PrekeySignature: sig, Certificate: cst, CertificateSignature: csig})
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -263,13 +264,14 @@ func TestForgeries(t *testing.T) {
 		e := newEnv(t)
 		a, b := e.mailbox(), e.mailbox()
 		st, sig := e.srv.Prekey(b.Address())
+		cst, csig := e.srv.CurrentCertificate(b.Address())
 		if _, err := b.Rekey(ctx); err != nil {
 			t.Fatal(err)
 		}
 		send(t, a, b, "sees the second prekey")
 		e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 			if r.Method == http.MethodGet && r.URL.Path == "/v1/"+b.Address().String() {
-				fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: b.Identity().Document(), Prekey: st, PrekeySignature: sig})
+				fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: b.Identity().Document(), Prekey: st, PrekeySignature: sig, Certificate: cst, CertificateSignature: csig})
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -283,6 +285,7 @@ func TestForgeries(t *testing.T) {
 		e := newEnv(t)
 		a, b := e.mailbox(), e.mailbox()
 		st, sig := e.srv.Prekey(b.Address())
+		cst, csig := e.srv.CurrentCertificate(b.Address())
 		short := e.opts()
 		short.PrekeyLifetime = client.MinPrekeyLifetime
 		b2, err := client.Open(b.Dir(), short)
@@ -298,7 +301,7 @@ func TestForgeries(t *testing.T) {
 		}
 		e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 			if r.Method == http.MethodGet && r.URL.Path == "/v1/"+b.Address().String() {
-				fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: b.Identity().Document(), Prekey: st, PrekeySignature: sig})
+				fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: b.Identity().Document(), Prekey: st, PrekeySignature: sig, Certificate: cst, CertificateSignature: csig})
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -329,13 +332,13 @@ func TestForgeries(t *testing.T) {
 			t.Fatal(err)
 		}
 		p.Serial = protocol.MaxSerial
-		sig, err := protocol.Sign(stolen, p.Statement(), protocol.PrekeyNamespace(b.Address()))
+		sig, err := protocol.Sign(stolen.Key, p.Statement())
 		if err != nil {
 			t.Fatal(err)
 		}
 		e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 			if r.Method == http.MethodGet && r.URL.Path == "/v1/"+b.Address().String() {
-				fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: b.Identity().Document(), Prekey: p.Statement(), PrekeySignature: sig})
+				fakeserver.WriteJSON(w, http.StatusOK, stolen.Served(b.Identity().Document(), p.Statement(), sig))
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -355,7 +358,7 @@ func TestForgeries(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		key, err := ssh.ParsePrivateKey(raw) // read before the renewal deletes it
+		key, err := protocol.ParseKey(raw) // read before the renewal deletes it
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -364,21 +367,18 @@ func TestForgeries(t *testing.T) {
 			t.Fatal(err)
 		}
 		send(t, a, b, "sees the second statement")
-		cert, err := protocol.NewCertificate(b.Identity(), identityKey(t, b), key.PublicKey(), numberOf(t, b)+1, e.clock.Now(), testCertLife)
+		cert, err := protocol.NewCertificate(b.Identity(), identityKey(t, b).Key, key.PublicKey(), numberOf(t, b)+1, e.clock.Now(), testCertLife)
 		if err != nil {
 			t.Fatal(err)
 		}
-		later, err := cert.Signer(key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sig, err := protocol.Sign(later, old, protocol.PrekeyNamespace(b.Address()))
+		later := forge.Signer{Key: key, Cert: cert}
+		sig, err := protocol.Sign(later.Key, old)
 		if err != nil {
 			t.Fatal(err)
 		}
 		e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 			if r.Method == http.MethodGet && r.URL.Path == "/v1/"+b.Address().String() {
-				fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: b.Identity().Document(), Prekey: old, PrekeySignature: sig})
+				fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: b.Identity().Document(), Prekey: old, PrekeySignature: sig, Certificate: cert.Statement(), CertificateSignature: cert.Signature()})
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -402,34 +402,27 @@ func TestForgeries(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, raw, err := ed25519.GenerateKey(rand.Reader)
+		other, err := mldsa.GenerateKey(mldsa.MLDSA87())
 		if err != nil {
 			t.Fatal(err)
 		}
-		other, err := ssh.NewSignerFromKey(raw)
+		cert, err := protocol.NewCertificate(b.Identity(), identityKey(t, b).Key, other.PublicKey(), n, e.clock.Now(), testCertLife)
 		if err != nil {
 			t.Fatal(err)
 		}
-		cert, err := protocol.NewCertificate(b.Identity(), identityKey(t, b), other.PublicKey(), n, e.clock.Now(), testCertLife)
-		if err != nil {
-			t.Fatal(err)
-		}
-		twin, err := cert.Signer(other)
-		if err != nil {
-			t.Fatal(err)
-		}
+		twin := forge.Signer{Key: other, Cert: cert}
 		posted := false
 		serving := func(serial uint64) {
 			at := *p
 			at.Serial = serial
-			sig, err := protocol.Sign(twin, at.Statement(), protocol.PrekeyNamespace(b.Address()))
+			sig, err := protocol.Sign(twin.Key, at.Statement())
 			if err != nil {
 				t.Fatal(err)
 			}
 			e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 				switch {
 				case r.Method == http.MethodGet && r.URL.Path == "/v1/"+b.Address().String():
-					fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: b.Identity().Document(), Prekey: at.Statement(), PrekeySignature: sig})
+					fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: b.Identity().Document(), Prekey: at.Statement(), PrekeySignature: sig, Certificate: cert.Statement(), CertificateSignature: cert.Signature()})
 				case r.Method == http.MethodPost:
 					posted = true
 					http.Error(w, "", http.StatusServiceUnavailable)
@@ -453,6 +446,7 @@ func TestForgeries(t *testing.T) {
 		e := newWorkEnv(t)
 		b := e.mailbox()
 		st, sig := e.srv.Prekey(b.Address())
+		cst, csig := e.srv.CurrentCertificate(b.Address())
 		if _, err := b.Rekey(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -461,7 +455,7 @@ func TestForgeries(t *testing.T) {
 		// what this mailbox published, and publish over its own later statement.
 		e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 			if r.Method == http.MethodGet && r.URL.Path == "/v1/"+b.Address().String() {
-				fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: b.Identity().Document(), Prekey: st, PrekeySignature: sig})
+				fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: b.Identity().Document(), Prekey: st, PrekeySignature: sig, Certificate: cst, CertificateSignature: csig})
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -484,13 +478,13 @@ func TestForgeries(t *testing.T) {
 			t.Fatal(err)
 		}
 		p.Serial--
-		sig, err := protocol.Sign(worker(t, b), p.Statement(), protocol.PrekeyNamespace(b.Address()))
+		sig, err := protocol.Sign(worker(t, b).Key, p.Statement())
 		if err != nil {
 			t.Fatal(err)
 		}
 		e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 			if r.Method == http.MethodGet && r.URL.Path == mailboxPath(b) {
-				fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: b.Identity().Document(), Prekey: p.Statement(), PrekeySignature: sig})
+				fakeserver.WriteJSON(w, http.StatusOK, worker(t, b).Served(b.Identity().Document(), p.Statement(), sig))
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -543,7 +537,7 @@ func TestForgeries(t *testing.T) {
 			t.Fatal(err)
 		}
 		env.Identity = a.Identity().Document()
-		line, sig, err := protocol.SignEnvelope(env, worker(t, a))
+		line, sig, err := forge.SignEnvelope(worker(t, a), env)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -608,7 +602,7 @@ func TestTheFakeReadsAHostAsAServerName(t *testing.T) {
 		{"dromas.example:8443", "dromas.example", false},
 		{"other.example:443", "dromas.example", false},
 	} {
-		h, _, err := protocol.NewPass(identityKey(t, a), a.Address(), c.named, e.clock.Now())
+		h, _, err := protocol.NewPass(identityKey(t, a).Key, a.Address(), identityKey(t, a).Rank(), c.named, e.clock.Now())
 		if err != nil {
 			t.Fatal(err)
 		}

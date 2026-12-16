@@ -147,15 +147,19 @@ func CheckCertificate(id *Identity, statement, signature []byte, now time.Time) 
 	if err != nil {
 		return nil, err
 	}
+	if c.Lifetime() > MaxCertificateLifetime {
+		return nil, fmt.Errorf("%w: it runs longer than 45 days and an hour", ErrCertificate)
+	}
 	return c, c.ValidAt(now)
 }
 
 // CheckCertificateRecord checks a certificate as CheckCertificate does, by
-// every rule but its dates. It is what a mailbox asks of its own record at
-// its server (PROTOCOL.md §12.4): which serial it stands at, and whether its
-// identity signed it. A certificate's dates bind what is signed under it,
-// never a renewal past it, so a record its server took is never one its
-// mailbox cannot renew past for a date.
+// every rule but its dates: its window at a clock, and how long it runs. It is
+// what a mailbox asks of its own record at its server (PROTOCOL.md §12.4):
+// which serial it stands at, and whether its identity signed it. A
+// certificate's dates bind what is signed under it, never a renewal past it,
+// so a record its server took is never one its mailbox cannot renew past for
+// a date: one made for longer than the rule allows among them.
 func CheckCertificateRecord(id *Identity, statement, signature []byte) (*Certificate, error) {
 	c, a, err := parseCertificate(statement)
 	if err != nil {
@@ -166,9 +170,6 @@ func CheckCertificateRecord(id *Identity, statement, signature []byte) (*Certifi
 	}
 	if c.work.Equal(id.PublicKey()) {
 		return nil, fmt.Errorf("%w: the working key is the identity key", ErrCertificate)
-	}
-	if c.before.Sub(c.after) > MaxCertificateLifetime {
-		return nil, fmt.Errorf("%w: it runs longer than 45 days and an hour", ErrCertificate)
 	}
 	if err := Verify(id.PublicKey(), statement, signature); err != nil {
 		return nil, fmt.Errorf("%w: the identity's signature on it does not verify", ErrCertificate)

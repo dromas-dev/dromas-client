@@ -14,14 +14,14 @@ import (
 	"time"
 
 	"github.com/dromas-dev/dromas-client/client"
+	"github.com/dromas-dev/dromas-client/internal/forge"
 	"github.com/dromas-dev/dromas-client/protocol"
-	"golang.org/x/crypto/ssh"
 )
 
 // keptElsewhere is a mailbox under a certificate whose identity is kept
 // elsewhere: its identity key file is moved to its holder, who signs with
 // the key returned, and whose file holds raw.
-func keptElsewhere(t *testing.T, e *env) (b *client.Mailbox, holder ssh.Signer, raw []byte) {
+func keptElsewhere(t *testing.T, e *env) (b *client.Mailbox, holder forge.Signer, raw []byte) {
 	t.Helper()
 	b = e.mailbox()
 	holder = identityKey(t, b)
@@ -38,19 +38,26 @@ func keptElsewhere(t *testing.T, e *env) (b *client.Mailbox, holder ssh.Signer, 
 	return b, holder, raw
 }
 
-// certify is the holder's certificate for request r, at serial, made at now
-// for the longest the request takes, as ssh-keygen -s writes one.
-func certify(t *testing.T, b *client.Mailbox, holder ssh.Signer, r *client.CertificateRequest, serial uint64, now time.Time) []byte {
+// certify is the holder's signature over the certificate statement of request
+// r, as openssl pkeyutl -sign writes it.
+func certify(t *testing.T, holder forge.Signer, r *client.CertificateRequest) []byte {
 	t.Helper()
-	work, _, _, _, err := ssh.ParseAuthorizedKey([]byte(r.WorkingKey))
+	return holder.Signature(t, r.Certificate)
+}
+
+// requestSerial is the serial of the certificate request r asks for: line 3
+// of its statement.
+func requestSerial(t *testing.T, r *client.CertificateRequest) uint64 {
+	t.Helper()
+	lines := strings.Split(string(r.Certificate), "\n")
+	if len(lines) != 7 {
+		t.Fatalf("the request's certificate is not six lines: %q", r.Certificate)
+	}
+	n, err := strconv.ParseUint(lines[2], 10, 64)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := protocol.NewCertificate(b.Identity(), holder, work, serial, now, time.Duration(r.Lifetime)*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ssh.MarshalAuthorizedKey(c.PublicKey())
+	return n
 }
 
 // signsUnder is the serial of the certificate a mailbox signs under, as
@@ -83,18 +90,18 @@ func TestAMailboxWhoseIdentityIsKeptElsewhereRenewsUnderEachCertificateItsHolder
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Address != b.Address() || r.LowestSerial <= first || r.Lifetime <= 0 || !strings.HasPrefix(r.Command, "ssh-keygen -s identity ") || !strings.Contains(r.Command, " -n "+b.Address().String()+" ") {
+	serial := requestSerial(t, r)
+	if r.Address != b.Address() || r.LowestSerial <= first || serial != protocol.SerialAt(e.clock.Now(), r.LowestSerial-1) || r.Lifetime <= 0 || r.Command != "openssl pkeyutl -sign -rawin -inkey identity -in request.cert -out request.cert.sig" {
 		t.Fatalf("the request: %+v", r)
 	}
-	serial := protocol.SerialAt(e.clock.Now(), r.LowestSerial-1)
-	p, err := b.InstallCertificate(ctx, certify(t, b, holder, r, serial, e.clock.Now()))
+	p, err := b.InstallCertificate(ctx, certify(t, holder, r))
 	if err != nil || p == nil || p.Rank != serial {
 		t.Fatalf("install: %v; prekey %+v", err, p)
 	}
 	if got := signsUnder(t, b); got != serial {
 		t.Fatalf("signs under certificate %d after the install, want %d", got, serial)
 	}
-	for _, name := range []string{"request", "request.pub", strconv.FormatUint(first, 10) + "-cert.pub"} {
+	for _, name := range []string{"request", "request.pub", "request.cert", strconv.FormatUint(first, 10) + ".cert"} {
 		if _, err := os.Stat(b.Path("work", name)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s is kept after the install: %v", name, err)
 		}
@@ -110,13 +117,12 @@ func TestAMailboxWhoseIdentityIsKeptElsewhereRenewsUnderEachCertificateItsHolder
 	}
 }
 
-// The command a request prints is the ssh-keygen command that certifies it:
-// run where the identity is, its certificate installs.
+// The command a request prints is the openssl command that signs its
+// certificate: run where the identity is, with OpenSSL 3.5 or later, its
+// signature installs.
 func TestTheRequestsCommandMakesTheCertificateTheMailboxInstalls(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("ssh-keygen"); err != nil {
-		t.Skip("ssh-keygen is not installed")
-	}
+	forge.OpenSSL(t)
 	e := newWorkEnv(t)
 	b, _, raw := keptElsewhere(t, e)
 	r, err := b.RequestCertificate(t.Context())
@@ -127,26 +133,22 @@ func TestTheRequestsCommandMakesTheCertificateTheMailboxInstalls(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "identity"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "request.pub"), []byte(r.WorkingKey+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "request.cert"), r.Certificate, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	args := strings.Fields(r.Command)
 	cmd := exec.Command(args[0], args[1:]...) //nolint:gosec // the command the request printed
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "SSH_AUTH_SOCK=")
 	var errb bytes.Buffer
 	cmd.Stderr = &errb
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("%s: %v: %s", r.Command, err, errb.String())
 	}
-	line, err := os.ReadFile(filepath.Join(dir, "request-cert.pub"))
+	sig, err := os.ReadFile(filepath.Join(dir, "request.cert.sig"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// ssh-keygen dates the certificate by the real clock: the mailbox's is
-	// moved to it, past the hour the certificate begins early.
-	e.clock.Add(time.Until(e.clock.Now())*-1 + time.Minute)
-	if _, err := b.InstallCertificate(t.Context(), line); err != nil {
+	if _, err := b.InstallCertificate(t.Context(), sig); err != nil {
 		t.Fatalf("install of what %s wrote: %v", r.Command, err)
 	}
 	if got := signsUnder(t, b); got < r.LowestSerial {
@@ -154,50 +156,41 @@ func TestTheRequestsCommandMakesTheCertificateTheMailboxInstalls(t *testing.T) {
 	}
 }
 
-// A certificate the holder gives is installed only where it meets the request
-// it is for (PROTOCOL.md §12.7 step 3) and can be used now (§12.4); a refused
-// one leaves the mailbox under the certificate it held, with nothing kept.
+// A signature the holder gives is installed only where it makes a certificate
+// that meets the request it is for (PROTOCOL.md §12.7 step 3) and can be used
+// now (§12.4); a refused one leaves the mailbox under the certificate it held,
+// with nothing kept.
 func TestACertificateFromItsHolderIsRefusedUnlessItMeetsTheRequest(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		name string
-		make func(t *testing.T, e *env, b *client.Mailbox, holder ssh.Signer, r *client.CertificateRequest) []byte
+		make func(t *testing.T, e *env, b *client.Mailbox, holder forge.Signer, r *client.CertificateRequest) []byte
 		want string
 	}{
-		{"for another request", func(t *testing.T, e *env, b *client.Mailbox, holder ssh.Signer, r *client.CertificateRequest) []byte {
-			line := certify(t, b, holder, r, r.LowestSerial, e.clock.Now())
+		{"for another request", func(t *testing.T, e *env, b *client.Mailbox, holder forge.Signer, r *client.CertificateRequest) []byte {
+			sig := certify(t, holder, r)
 			if _, err := b.RequestCertificate(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			return line
-		}, "another key"},
-		{"below the lowest serial", func(t *testing.T, e *env, b *client.Mailbox, holder ssh.Signer, r *client.CertificateRequest) []byte {
-			return certify(t, b, holder, r, r.LowestSerial-1, e.clock.Now())
-		}, "below"},
-		{"begun less than an hour ago", func(t *testing.T, e *env, b *client.Mailbox, holder ssh.Signer, r *client.CertificateRequest) []byte {
-			return certify(t, b, holder, r, r.LowestSerial, e.clock.Now().Add(protocol.MaxSkew))
-		}, "less than an hour"},
-		{"ended", func(t *testing.T, e *env, b *client.Mailbox, holder ssh.Signer, r *client.CertificateRequest) []byte {
-			return certify(t, b, holder, r, r.LowestSerial, e.clock.Now().Add(-time.Duration(r.Lifetime)*time.Second))
+			return sig
+		}, "not the identity's"},
+		{"after the clock went back", func(t *testing.T, e *env, _ *client.Mailbox, holder forge.Signer, r *client.CertificateRequest) []byte {
+			e.clock.Add(-2 * protocol.MaxSkew)
+			return certify(t, holder, r)
+		}, "has not begun"},
+		{"ended", func(t *testing.T, e *env, _ *client.Mailbox, holder forge.Signer, r *client.CertificateRequest) []byte {
+			e.clock.Add(time.Duration(r.Lifetime) * time.Second)
+			return certify(t, holder, r)
 		}, "ended"},
-		{"by another identity", func(t *testing.T, e *env, b *client.Mailbox, _ ssh.Signer, r *client.CertificateRequest) []byte {
-			other := e.mailbox()
-			work, _, _, _, err := ssh.ParseAuthorizedKey([]byte(r.WorkingKey))
+		{"by another identity", func(t *testing.T, e *env, _ *client.Mailbox, _ forge.Signer, r *client.CertificateRequest) []byte {
+			return certify(t, identityKey(t, e.mailbox()), r)
+		}, "not the identity's"},
+		{"after a revocation made since the request", func(t *testing.T, e *env, b *client.Mailbox, holder forge.Signer, r *client.CertificateRequest) []byte {
+			rc, err := protocol.NewRevokedCertificates(b.Address(), r.LowestSerial-1)
 			if err != nil {
 				t.Fatal(err)
 			}
-			c, err := protocol.NewCertificate(other.Identity(), identityKey(t, other), work, r.LowestSerial, e.clock.Now(), time.Duration(r.Lifetime)*time.Second)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return ssh.MarshalAuthorizedKey(c.PublicKey())
-		}, "§5.2"},
-		{"after a revocation made since the request", func(t *testing.T, e *env, b *client.Mailbox, holder ssh.Signer, r *client.CertificateRequest) []byte {
-			rc, err := protocol.NewRevokedCertificates(b.Address(), r.LowestSerial)
-			if err != nil {
-				t.Fatal(err)
-			}
-			sig, err := protocol.SignRevokedCertificates(holder, rc)
+			sig, err := protocol.SignRevokedCertificates(holder.Key, rc)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -205,30 +198,30 @@ func TestACertificateFromItsHolderIsRefusedUnlessItMeetsTheRequest(t *testing.T)
 			if _, _, err := b.KeepRevocation(t.Context(), rec); err != nil {
 				t.Fatal(err)
 			}
-			return certify(t, b, holder, r, r.LowestSerial+1, e.clock.Now())
+			return certify(t, holder, r)
 		}, "above those the request knew of"},
-		{"not a certificate", func(*testing.T, *env, *client.Mailbox, ssh.Signer, *client.CertificateRequest) []byte {
+		{"not a signature", func(*testing.T, *env, *client.Mailbox, forge.Signer, *client.CertificateRequest) []byte {
 			return []byte("ssh-ed25519 AAAA\n")
-		}, "no certificate"},
+		}, "no signature"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			e := newWorkEnv(t)
 			b, holder, _ := keptElsewhere(t, e)
-			before := signsUnder(t, b)
+			before := numberOf(t, b)
 			r, err := b.RequestCertificate(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
-			line := c.make(t, e, b, holder, r)
-			p, err := b.InstallCertificate(t.Context(), line)
+			sig := c.make(t, e, b, holder, r)
+			p, err := b.InstallCertificate(t.Context(), sig)
 			if p != nil || err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("install: %v; prekey %+v; want a refusal saying %q", err, p, c.want)
 			}
-			if got := signsUnder(t, b); got != before {
-				t.Errorf("signs under certificate %d after a refused install, %d before", got, before)
+			if got := numberOf(t, b); got != before {
+				t.Errorf("published prekey %d after a refused install, %d before", got, before)
 			}
-			kept, err := filepath.Glob(b.Path("work", "*-cert.pub"))
+			kept, err := filepath.Glob(b.Path("work", "*[0-9].cert"))
 			if err != nil || len(kept) != 1 {
 				t.Errorf("certificates kept after a refused install: %v %v", kept, err)
 			}
@@ -307,7 +300,7 @@ func TestACertificateThatEndsWithItsIdentityElsewhereIsSaidAndMended(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.InstallCertificate(ctx, certify(t, b, holder, r, protocol.SerialAt(e.clock.Now(), r.LowestSerial-1), e.clock.Now())); err != nil {
+	if _, err := b.InstallCertificate(ctx, certify(t, holder, r)); err != nil {
 		t.Fatalf("install once the certificate has ended: %v", err)
 	}
 	receive(t, a)
@@ -338,8 +331,8 @@ func TestACertificateRequestKilledAtEachStepIsMadeAgain(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the request again after a crash at %s: %v", step, err)
 			}
-			serial := protocol.SerialAt(e.clock.Now(), r.LowestSerial-1)
-			if _, err := x.InstallCertificate(t.Context(), certify(t, x, holder, r, serial, e.clock.Now())); err != nil || signsUnder(t, x) != serial {
+			serial := requestSerial(t, r)
+			if _, err := x.InstallCertificate(t.Context(), certify(t, holder, r)); err != nil || signsUnder(t, x) != serial {
 				t.Fatalf("install after a crash at %s: %v; under %d", step, err, signsUnder(t, x))
 			}
 			whole(t, e, x, a)
@@ -363,9 +356,9 @@ func TestACertificateInstallKilledAtEachStepFinishesWhenRunAgain(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			serial := protocol.SerialAt(e.clock.Now(), r.LowestSerial-1)
-			line := certify(t, b, holder, r, serial, e.clock.Now())
-			file := filepath.Join(t.TempDir(), "request-cert.pub")
+			serial := requestSerial(t, r)
+			line := certify(t, holder, r)
+			file := filepath.Join(t.TempDir(), "request.cert.sig")
 			if err := os.WriteFile(file, line, 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -398,9 +391,9 @@ func TestAHeldCertificateBegunLessThanAnHourAgoSignsNoRenewal(t *testing.T) {
 	}
 }
 
-// A renewal abandoned at the number its holder then gives the certificate
-// leaves the certificate it installs: the next renewal's cleanup of that
-// number keeps it (installedAt).
+// A renewal abandoned after a certificate request leaves the request's
+// certificate to install: the next renewal's cleanup of the number it took
+// keeps the certificate where the two share a number (installedAt).
 func TestARenewalAbandonedAtTheCertificatesSerialLeavesTheCertificate(t *testing.T) {
 	t.Parallel()
 	if testing.Short() {
@@ -425,8 +418,8 @@ func TestARenewalAbandonedAtTheCertificatesSerialLeavesTheCertificate(t *testing
 	if err != nil || n < r.LowestSerial {
 		t.Fatalf("the crashed renewal's number %q, below the request's lowest %d: %v", raw, r.LowestSerial, err)
 	}
-	if _, err := x.InstallCertificate(t.Context(), certify(t, x, holder, r, n, e.clock.Now())); err != nil || signsUnder(t, x) != n {
-		t.Fatalf("install at the abandoned renewal's number %d: %v; under %d", n, err, signsUnder(t, x))
+	if _, err := x.InstallCertificate(t.Context(), certify(t, holder, r)); err != nil || signsUnder(t, x) != requestSerial(t, r) {
+		t.Fatalf("install after a renewal abandoned at %d: %v; under %d", n, err, signsUnder(t, x))
 	}
 }
 

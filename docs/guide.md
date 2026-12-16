@@ -398,9 +398,9 @@ If someone steals the working key (`work/`) but not the identity, run `dromas ce
 
 ## Keep the identity on another machine
 
-A mailbox under a certificate needs its identity's key only to certify each new working key. You can keep the key on another machine, called the identity's holder, so that a copy of the mailbox contains no identity. The mailbox then renews under its current certificate, and the holder certifies each next working key with stock `ssh-keygen` (`PROTOCOL.md` §12.7).
+A mailbox under a certificate needs its identity's key only to certify each new working key. You can keep the key on another machine, called the identity's holder, so that a copy of the mailbox contains no identity. The mailbox then renews under its current certificate, and the holder certifies each next working key with stock `openssl`, OpenSSL 3.5 or later (`PROTOCOL.md` §12.7).
 
-The files that you move between the two machines are public: `identity.doc`, `request.pub`, `request-cert.pub`, and a revocation of certificates. Copy them by any means you trust. The identity key file is secret, and so is the revocation record that you make in step 2 of [Move the identity](#move-the-identity).
+The files that you move between the two machines are public: `identity.doc`, `request.cert`, `request.cert.sig`, and a revocation of certificates. Copy them by any means you trust. The identity key file is secret, and so is the revocation record that you make in step 2 of [Move the identity](#move-the-identity).
 
 ### Move the identity
 
@@ -412,15 +412,14 @@ The files that you move between the two machines are public: `identity.doc`, `re
 
 The mailbox signs messages under its certificate until `certificate_signs_messages_until`, which `dromas status` shows, and renews under the certificate until it expires or is revoked. Install the next certificate before `certificate_signs_messages_until`.
 
-1. On the mailbox, run `dromas cert request`. Its `certificate_request` line contains the new working key, as `working_key`, and the command that certifies the key, as `command`. See [Output format](output.md).
-2. On the holder, save `working_key` as `request.pub` in the directory of the identity key file, and run `command` there. `command` calls the key file `identity`. If the file has a different name, use that name instead. For an identity in the holder's ssh-agent, put `-U` before `-s`, and give the identity's public key file instead of `identity`. `ssh-keygen` writes `request-cert.pub`.
-3. On the mailbox, run `dromas cert install request-cert.pub`. The mailbox checks the certificate and renews under it.
+1. On the mailbox, run `dromas cert request`. Its `certificate_request` line contains the statement of the certificate for the new working key, in base64, as `certificate`, and the command that signs it, as `command`. See [Output format](output.md). The mailbox keeps the same statement in `work/request.cert`.
+2. On the holder, save the statement as `request.cert` in the directory of the identity key file, decoded from base64, and run `command` there. `command` calls the key file `identity`. If the file has a different name, use that name instead. `openssl` writes the signature to `request.cert.sig`.
+3. On the mailbox, run `dromas cert install request.cert.sig`. The mailbox checks the certificate and renews under it.
 
-`command` makes a certificate with the lifetime that [`certificate-lifetime`](configuration.md#certificate-lifetime) sets, which is never longer than the server accepts, and backdates its start by an hour, so that `cert install` accepts it immediately. A later request replaces the earlier one. `cert install` rejects a certificate in these cases:
+The statement gives the certificate the lifetime that [`certificate-lifetime`](configuration.md#certificate-lifetime) sets, which is never longer than the server accepts, and backdates its start by an hour, so that `cert install` accepts it immediately. A later request replaces the earlier one. `cert install` rejects a signature in these cases:
 
-- It's for another request.
-- Its serial is below the request's `lowest_serial`.
-- Its start is less than an hour before the mailbox's clock.
+- It isn't the identity's signature over the statement of the last request.
+- The certificate has ended, or hasn't begun by the mailbox's clock.
 - It's for a request made before the identity revoked certificates, wherever the revocation was published.
 
 ### If the working key is stolen
@@ -430,7 +429,7 @@ The mailbox signs messages under its certificate until `certificate_signs_messag
    ```sh
    A=<address>; SERIAL=<serial>
    printf 'dromas-revoke-certs-v1\n%s\n%s\n' "$A" "$SERIAL" > statement
-   ssh-keygen -q -Y sign -n "dromas-revoke-certs-v1:$A" -f identity < statement > statement.sig
+   openssl pkeyutl -sign -rawin -inkey identity -in statement -out statement.sig
    printf '{"type":"revocation_record","identity":"%s","revoked_certificates":"%s","revoked_certificates_signature":"%s"}\n' "$(openssl base64 -A < identity.doc)" "$(openssl base64 -A < statement)" "$(openssl base64 -A < statement.sig)" > record
    ```
 

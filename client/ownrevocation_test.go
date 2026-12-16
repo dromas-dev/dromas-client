@@ -20,7 +20,6 @@ import (
 	"github.com/dromas-dev/dromas-client/internal/fakeserver"
 	"github.com/dromas-dev/dromas-client/internal/forge"
 	"github.com/dromas-dev/dromas-client/protocol"
-	"golang.org/x/crypto/ssh"
 )
 
 // What a mailbox does with its own revocations: a renewal asks for them every
@@ -36,7 +35,7 @@ func ownRevocation(t *testing.T, a *client.Mailbox, T uint64) *protocol.Revocati
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := ssh.ParsePrivateKey(key)
+	id, err := protocol.ParseKey(key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,6 +146,7 @@ func TestTheRemedyGoesOnPastARollback(t *testing.T) {
 	a := e.mailbox()
 	first := numberOf(t, a)
 	old, oldSig := statement(t, a, first, ".txt"), statement(t, a, first, ".txt.sig")
+	oldCert, oldCertSig := statement(t, a, first, ".cert"), statement(t, a, first, ".cert.sig")
 	e.clock.Add(2 * time.Second)
 	if _, err := a.Rekey(ctx); err != nil {
 		t.Fatal(err)
@@ -154,7 +154,7 @@ func TestTheRemedyGoesOnPastARollback(t *testing.T) {
 	inUse := numberOf(t, a)
 	e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if r.Method == http.MethodGet && r.URL.Path == mailboxPath(a) {
-			fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: a.Identity().Document(), Prekey: old, PrekeySignature: oldSig})
+			fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: a.Identity().Document(), Prekey: old, PrekeySignature: oldSig, Certificate: oldCert, CertificateSignature: oldCertSig})
 			return
 		}
 		next.ServeHTTP(w, r)

@@ -20,7 +20,6 @@ import (
 	"github.com/dromas-dev/dromas-client/client"
 	"github.com/dromas-dev/dromas-client/protocol"
 	bolt "go.etcd.io/bbolt"
-	"golang.org/x/crypto/ssh"
 )
 
 // holdState holds mailbox b's lock as another command of it would: its state
@@ -613,7 +612,7 @@ func TestTwoProcessesKeepTheHigherSerial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := ssh.ParsePrivateKey(key)
+	id, err := protocol.ParseKey(key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -705,5 +704,5 @@ func requestedCertificate(t *testing.T, e *env, b *client.Mailbox) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return certify(t, b, identityKey(t, b), r, r.LowestSerial, e.clock.Now())
+	return certify(t, identityKey(t, b), r)
 }

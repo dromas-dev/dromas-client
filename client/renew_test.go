@@ -847,7 +847,7 @@ func TestAServerThatFailsEveryRenewalGetsEachKeyOnce(t *testing.T) {
 		}
 		for ; seen < len(*kept); seen++ {
 			k := (*kept)[seen]
-			p, _, err := protocol.VerifyPrekey(b.Identity(), k.Prekey, k.PrekeySignature, e.clock.Now())
+			p, _, err := protocol.VerifyPrekey(b.Identity(), k.Prekey, k.PrekeySignature, k.Certificate, k.CertificateSignature, e.clock.Now())
 			if err != nil {
 				t.Fatalf("day %d: an upload does not verify: %v", day, err)
 			}
@@ -888,7 +888,7 @@ func TestAServerThatFailsEveryRenewalGetsEachKeyOnce(t *testing.T) {
 	doc, _ := os.ReadFile(filepath.Join(b.Dir(), "identity.doc"))
 	e.srv.SetMiddle(func(w http.ResponseWriter, r *http.Request, next http.Handler) {
 		if r.Method == http.MethodGet && r.URL.Path == "/v1/"+b.Address().String() {
-			fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: doc, Prekey: first.st.Prekey, PrekeySignature: first.st.PrekeySignature})
+			fakeserver.WriteJSON(w, http.StatusOK, protocol.MailboxResponse{Identity: doc, Prekey: first.st.Prekey, PrekeySignature: first.st.PrekeySignature, Certificate: first.st.Certificate, CertificateSignature: first.st.CertificateSignature})
 			return
 		}
 		next.ServeHTTP(w, r)

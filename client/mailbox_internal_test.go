@@ -2,11 +2,8 @@ package client
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -127,19 +124,6 @@ func TestALinkIsComparedByServerName(t *testing.T) {
 		case c.want != own && (err == nil || !strings.Contains(err.Error(), c.want)):
 			t.Errorf("%s at %s: %v, want %q", c.s, c.base, err, c.want)
 		}
-	}
-}
-
-// Init with an identity type this client does not make writes nothing: the
-// type is held where every mailbox is made, before any directory is (#223).
-func TestAnIdentityTypeIsHeldBeforeAnythingIsWritten(t *testing.T) {
-	t.Parallel()
-	dir := filepath.Join(t.TempDir(), "mailbox")
-	if _, err := Init(context.Background(), dir, Options{Base: "https://dromas.dev", IdentityType: "ssh-rsa"}); err == nil {
-		t.Fatal("a mailbox was made with an identity type this client does not make")
-	}
-	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the mailbox's directory was made: %v", err)
 	}
 }
 

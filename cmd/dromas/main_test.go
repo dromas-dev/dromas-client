@@ -278,7 +278,7 @@ func TestRecvPrintsTheCheckedLine(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		line, sig, err := protocol.SignEnvelope(env, signer)
+		line, sig, err := forge.SignEnvelope(signer, env)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2312,7 +2312,7 @@ func TestCertPublishRevokedKeepsTheRevocationItMeets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := ssh.ParsePrivateKey(key)
+	id, err := protocol.ParseKey(key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2825,7 +2825,7 @@ func TestCertPublishRevokedBelowTheServersSaysTheHigherOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := ssh.ParsePrivateKey(key)
+	id, err := protocol.ParseKey(key)
 	if err != nil {
 		t.Fatal(err)
 	}
