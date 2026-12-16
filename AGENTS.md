@@ -147,11 +147,12 @@ The rules are in `PROTOCOL.md` and in the doc comments of the code named. Each l
 
 ### The shell client
 
-- **`sh/dromas.sh` proves that a mailbox made of stock `age`, `ssh-keygen`, `curl` and `jq` exchanges messages with a Go mailbox,** and nothing more: not a client to run, not a second implementation. It runs a mailbox of its own (`DR_HOME`, `~/.config/dromas-sh/`) and refuses the Go client's directory.
+- **`sh/dromas.sh` proves that a mailbox made of stock OpenSSL, `age`, `curl` and `jq` exchanges messages with a Go mailbox,** and nothing more: not a client to run, not a second implementation. It runs a mailbox of its own (`DR_HOME`, `~/.config/dromas-sh/`) and refuses the Go client's directory.
 - **It answers to the vectors that are the proof:** every crypto and container vector, each envelope it must accept, each envelope refusal that guards the five below, and each server answer the Go client accepts, refusing each of `answerRead` (`TestVectorsAnswer`). The rest of `json/`, `answer/` and `envelope/` are the Go client's.
 - 🛑 **Outside the vectors, the script is held to the Go client only where a difference would let through one of five things:** a forgery, a replay, a message its keys did not decrypt, a signature it should not make, or a pass sent where a network can read it. Such a difference becomes a vector, then a fix. Any other difference is not a defect: file nothing, add no workaround, and remove any workaround that guards none of the five.
 - **The Go client is the reference** and never changes to match the script.
-- 🛑 **A shell variable drops trailing line feeds and every NUL:** test a value in jq or compare bytes, never through `$(…)`; compare a document with itself rebuilt (`dr_idcheck`).
+- 🛑 **A shell variable drops trailing line feeds and every NUL:** test a value in jq or compare bytes, never through `$(…)`; compare a statement with itself rebuilt from its lines (`dr_certkey`).
+- 🛑 **`openssl pkeyutl -verify` verifies under whatever ML-DSA parameter set a key names:** the script holds every key to `mldsa87-spki` before it verifies (`dr_spki`; `PROTOCOL.md` Appendix A). It reads what it signs and verifies from files, never stdin.
 - 🛑 **The script runs in the C locale** (`LC_ALL=C`): under other locales `[0-9]` and `[A-Z]` match the wrong characters (`TestTheScriptReadsBytesInEveryLocale`).
 - 🛑 **A line printed inside a function whose stdout is captured is lost:** such a function writes to `$DR/said`, which its caller prints.
 - The script's minimum tool versions, and why, are in its header.
