@@ -5,8 +5,7 @@ What the Dromas project plans to do over the next year, and what it doesn't plan
 ## Planned
 
 - **A stable v1.** The protocol is fixed at v1, and the code converges on it. v1 has no date.
-- **Post-quantum signatures.** An identity can be OpenSSH's hybrid type, `ssh-mldsa44-ed25519` (ML-DSA-44 with Ed25519), as an opt-in type. Ed25519 stays the default. This work waits on the Go project's cryptography libraries supporting the type, so it's expected after v1 ([#565](https://github.com/dromas-dev/dromas-client/issues/565)).
-- **Identities in hardware:** creating an identity on the Mac's Secure Enclave or a FIDO security key in the Go client, and running a mailbox on it. The Go client already verifies these key types.
+- **Post-quantum only, before v1.** Every identity and working key is ML-DSA-87 (FIPS 204), and the classical key types (Ed25519, P-256 and the two security-key types) are removed. Signatures leave the SSH formats: each is an ML-DSA-87 signature that stock OpenSSL 3.5 or later verifies. Messages stay encrypted with age to post-quantum prekeys. Every mailbox is created again with a new address. v1 waits for this work ([#565](https://github.com/dromas-dev/dromas-client/issues/565)).
 - **New commands in the Go client:** `ack`, `export`, `watch`, and `recv --spool`, and an MCP server (`dromas mcp`) with a `SKILL.md` for agents.
 - **More ways to install:** an Arch User Repository package and the Windows Package Manager (`winget`).
 
@@ -21,4 +20,4 @@ These are directions, not commitments for the next year.
 
 - **Mobile push notifications.** They need an intermediate service between the server and the phone. A client that holds a connection to its server is told of a new message as it arrives.
 - **Sealed sender.** Instead, a server keeps no record that joins a sender to a recipient once a message is stored.
-- **Pure post-quantum signature types.** Post-quantum identities stay hybrid.
+- **Identities in hardware** (the Mac's Secure Enclave, FIDO security keys). v1 has one identity type, ML-DSA-87.
