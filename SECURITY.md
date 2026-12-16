@@ -66,7 +66,7 @@ Each row of the following table gives a claim in one sentence, the section of `P
 - A message sealed through `age-plugin-pq`, the plugin that gives post-quantum recipients to an age older than 1.3.0 and to other age implementations: whether the server's check of a sent message's stanzas accepts it, or refuses it as `invalid_recipients` (`PROTOCOL.md` §11.10, step 7).
 - A mailbox restored while its clock reads behind the lost machine's clock, from a server that serves it an older record than the lost machine's last one. The restored mailbox can give its certificate a serial below a certificate the lost machine made, and the higher serial ranks higher (`PROTOCOL.md` §5.3, §7).
 - Two machines that each make a certificate for one mailbox in the same second, so that the two certificates have the same certificate serial. A verifier accepts either one, and a server ranks neither one higher than the other (`PROTOCOL.md` §5.3, §7).
-- The shell client on an OpenSSL release other than the one that CI's Ubuntu 26.04 jobs run. Where a runner's `openssl` is older than 3.5, or is LibreSSL, the tests that need it skip, saying so.
+- The shell client on an OpenSSL release other than the one that CI's Ubuntu 26.04 jobs run.
 - age 1.3.0 and 1.3.1.
 - The shell client on macOS and on BusyBox.
 - What the processes that the `recv --exec` program starts do after `--exec-timeout` kills the program. Only the program's own process is killed.
