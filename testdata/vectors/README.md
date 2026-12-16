@@ -406,9 +406,9 @@ Key files that a client refuses, each naming its refusal in the setting that wri
 
 ### `mldsa/sig/`
 
-Signatures, each the raw 4,627 bytes that FIPS 204 gives, with the empty context string, over one of two messages: `empty.txt`, which has no bytes, and `text.txt`, one line.
+Signatures, each the raw 4,627 bytes that FIPS 204 gives, with the empty context string, over one message, `text.txt`, a line. No message here is empty: Dromas signs none.
 
-- `ok-<mailbox>-<message>.sig`: the signature of mailbox A or B over `<message>.txt`.
+- `ok-<mailbox>-text.sig`: the signature of mailbox A or B over `text.txt`.
 - Each `bad-*.sig` stands in place of A's signature over `text.txt`: `bad-short` is 4,626 bytes (`ok-a-text` less its last byte), `bad-long` is 4,628 bytes (a zero byte after it), `bad-flipped` has the low bit of byte 2,313 flipped, and `bad-context` is A's signature made with the context string `dromas`.
 
 **Expected result:** each `ok-*` signature verifies under its mailbox's document, and under the other mailbox's not. Each `bad-*` signature is refused: `bad-short` and `bad-long` for their length, before they are verified.
@@ -427,7 +427,7 @@ OpenSSL makes every signature here with its deterministic variant (`-pkeyopt det
 
 - `openssl pkeyutl -verify -rawin` verifies each `ok-*` signature under the `SubjectPublicKeyInfo` of its mailbox's document, and refuses it with one byte flipped, and refuses each `bad-*` signature.
 - `openssl pkey` reads each document's `SubjectPublicKeyInfo` as an ML-DSA-87 key and writes it back byte for byte, and `openssl dgst -sha384` gives each address.
-- Each key file goes from OpenSSL to Go, and from Go to OpenSSL, as the same bytes, and each side verifies what the other signs with it.
+- Each key file goes from OpenSSL to Go, and from Go to OpenSSL, as the same PKCS #8 byte for byte, and each side verifies what the other signs with it. OpenSSL writes that PKCS #8 as DER for the test: on Windows, it writes PEM with CRLF line ends.
 
 ## Determinism
 

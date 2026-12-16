@@ -862,18 +862,16 @@ spki mldsa/a/key.pem > mldsa/identity/no-tag.doc
 mlkey mldsa/input/a.ml-dsa-87 ML-DSA-87 mldsa/key/bad-seed-and-expanded.pem seed-priv
 mlkey mldsa/input/a.ml-dsa-87 ML-DSA-87 mldsa/key/bad-expanded-only.pem priv-only
 cp "$KEYS/other-65.pem" mldsa/key/bad-ml-dsa-65.pem
-# Signatures over two fixed messages, A's and B's, each checked by openssl as it is made; then A's over text.txt in
-# other forms, each of which a verifier refuses.
-printf '' > mldsa/sig/empty.txt
+# Signatures over a fixed message, A's and B's, each checked by openssl as it is made; then A's in other forms, each of
+# which a verifier refuses. No message is empty: Dromas signs none, and OpenSSL 3.5's pkeyutl -rawin refuses an
+# empty file (fixed in 4.0, openssl/openssl#34182).
 printf 'dromas-v1 ML-DSA-87 test message\n' > mldsa/sig/text.txt
 mlsign() { # <key> <message> <signature> [pkeyutl options]
   openssl pkeyutl -sign -rawin -inkey "$1" -in "$2" -out "$3" -pkeyopt deterministic:1 "${@:4}"
 }
 for m in a b; do
-  for t in empty text; do
-    mlsign "mldsa/$m/key.pem" "mldsa/sig/$t.txt" "mldsa/sig/ok-$m-$t.sig"
-    openssl pkeyutl -verify -rawin -inkey "mldsa/$m/key.pem" -in "mldsa/sig/$t.txt" -sigfile "mldsa/sig/ok-$m-$t.sig" > /dev/null
-  done
+  mlsign "mldsa/$m/key.pem" mldsa/sig/text.txt "mldsa/sig/ok-$m-text.sig"
+  openssl pkeyutl -verify -rawin -inkey "mldsa/$m/key.pem" -in mldsa/sig/text.txt -sigfile "mldsa/sig/ok-$m-text.sig" > /dev/null
 done
 X=$(od -An -v -tx1 mldsa/sig/ok-a-text.sig | tr -d ' \n')
 bin "${X:0:9252}" > mldsa/sig/bad-short.sig # the last byte cut: 4,626 bytes
