@@ -18,10 +18,9 @@ import (
 )
 
 // Nothing in the module signs but this package: no other file outside
-// protocol and sshsig, which make signatures for whoever holds a key, calls
-// one of their signing functions, or a method that signs (an ssh.Signer's
-// Sign or SignWithAlgorithm, a certificate's SignCert, an ML-DSA key's Sign
-// or SignDeterministic). So a mailbox's keys sign only through Identity and
+// protocol, which makes signatures for whoever holds a key, calls one of its
+// signing functions, or a method that signs (an ML-DSA key's Sign or
+// SignDeterministic). So a mailbox's keys sign only through Identity and
 // Work, and every signature is refused once the mailbox is finished, however
 // a new path reaches one. internal/forge signs as a test's operator does, as
 // a _test.go file may, so it is read as one: no file but a test imports it.
@@ -30,9 +29,8 @@ func TestOnlySignSigns(t *testing.T) {
 	root := filepath.Join("..", "..", "..")
 	signing := map[string][]string{
 		"protocol": {"Sign", "NewCertificate", "SignRevocation", "SignRevokedCertificates", "NewPass", "SignEnvelope"},
-		"sshsig":   {"Sign"},
 	}
-	methods := []string{"Sign", "SignWithAlgorithm", "SignCert", "SignDeterministic"}
+	methods := []string{"Sign", "SignDeterministic"}
 	files := 0
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -40,7 +38,7 @@ func TestOnlySignSigns(t *testing.T) {
 		}
 		rel, _ := filepath.Rel(root, path)
 		if d.IsDir() {
-			if slices.Contains([]string{".git", "testdata", "protocol", "sshsig", filepath.Join("client", "internal", "sign"), filepath.Join("internal", "forge")}, rel) {
+			if slices.Contains([]string{".git", "testdata", "protocol", filepath.Join("client", "internal", "sign"), filepath.Join("internal", "forge")}, rel) {
 				return filepath.SkipDir
 			}
 			return nil
