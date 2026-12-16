@@ -158,6 +158,9 @@ func Examine(plaintext []byte, me Address, now time.Time) (*Signed, *Findings, e
 	case s.from != id.Address().String():
 		return nil, f, notTheSenders
 	}
+	if s.notPair {
+		return nil, f, &EnvelopeError{RefusedInvalidSignature, "the envelope's certificate and certificate_signature are not both base64, or are not both there"}
+	}
 	if len(s.cert) > 0 {
 		_, err := CertificateKey(s.cert)
 		switch {
@@ -236,17 +239,20 @@ func (f *Findings) signed(signer *Signer, line []byte) {
 // sender is what an envelope's line says of who signed it, read before
 // anything is verified: from, as the exact string it holds, the identity
 // document, and the certificate and the identity's signature over it, where it
-// carries them.
+// carries them. notPair is an envelope whose certificate and
+// certificate_signature are not both strings of base64, nor both absent:
+// neither is read then, and Examine refuses it once the identity is judged
+// (PROTOCOL.md §12.3 check 4).
 type sender struct {
 	from               string
 	doc, cert, certSig []byte
+	notPair            bool
 }
 
 // envelopeSender reads the members of an envelope's line that say who signed
 // it, before anything is verified (sender). Each byte member travels as
 // canonical standard base64, the one encoding of its bytes, so no two readers
-// decode it two ways. A certificate and its signature travel together, each a
-// string of base64, or neither does (PROTOCOL.md §12.3 check 4).
+// decode it two ways.
 func envelopeSender(line []byte) (*sender, error) {
 	if !utf8Valid(line) {
 		return nil, invalidEnvelope("the envelope is not UTF-8")
@@ -266,7 +272,6 @@ func envelopeSender(line []byte) (*sender, error) {
 			return nil, &EnvelopeError{RefusedInvalidIdentity, "the envelope's identity is not base64 of an identity document"}
 		}
 	}
-	notCert := &EnvelopeError{RefusedInvalidSignature, "the envelope's certificate and certificate_signature are not both base64, or are not both there"}
 	rawCert, hasCert := fields["certificate"]
 	rawSig, hasSig := fields["certificate_signature"]
 	if hasCert && string(rawCert) == "null" {
@@ -276,15 +281,17 @@ func envelopeSender(line []byte) (*sender, error) {
 		hasSig = false
 	}
 	if hasCert != hasSig {
-		return nil, notCert
+		s.notPair = true
+		return s, nil
 	}
 	if hasCert {
-		var ok1, ok2 bool
-		s.cert, ok1 = base64Member(rawCert)
-		s.certSig, ok2 = base64Member(rawSig)
+		cert, ok1 := base64Member(rawCert)
+		certSig, ok2 := base64Member(rawSig)
 		if !ok1 || !ok2 {
-			return nil, notCert
+			s.notPair = true
+			return s, nil
 		}
+		s.cert, s.certSig = cert, certSig
 	}
 	return s, nil
 }
