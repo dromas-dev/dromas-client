@@ -311,9 +311,6 @@ func verifyPrekey(id *Identity, statement, signature, certificate, certificateSi
 	if p.Address != id.Address() {
 		return nil, nil, errors.New("the prekey statement names another mailbox")
 	}
-	if p.Rank != signer.Rank() {
-		return nil, nil, errRankSigner
-	}
 	if err := checkRecipient(p); errors.Is(err, ErrPrekeyType) {
 		return p, signer, err
 	} else if err != nil {
