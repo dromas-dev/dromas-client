@@ -92,19 +92,20 @@ Each design decision of Dromas beside the standards and deployed systems that ma
 
 ### Signed payload
 
-**Ours** (§9.2): sign, then encrypt: the envelope's line, its signature as `ssh-keygen` wrote it, then padding, inside the ciphertext, with the recipient named in what is signed.
+**Ours** (§9.2): sign, then encrypt: the envelope's line, then its signature raw at its one fixed length, then padding, inside the ciphertext, with the recipient named in what is signed.
 
 | System | What it does | Source |
 |---|---|---|
 | JOSE | "normally producers should sign the message and then encrypt the result" | [RFC 7519](https://www.rfc-editor.org/rfc/rfc7519) §11.2, read 2026-10-13 |
-| OpenPGP | A signed message inside the encrypted one | [RFC 9580](https://www.rfc-editor.org/rfc/rfc9580) §10.3, read 2026-10-13 |
+| OpenPGP | A signed message inside the encrypted one; padding "As the last packet of an Optionally Padded Message", which "MUST be ignored when received" | [RFC 9580](https://www.rfc-editor.org/rfc/rfc9580) §10.3, read 2026-10-13; §5.14, read 2026-12-16 |
 | S/MIME | Either order; enveloping first lets the signature be checked without decrypting | [RFC 8551](https://www.rfc-editor.org/rfc/rfc8551) §3.7, read 2026-10-13 |
-| git | A detached signature, SSH's among them, after a tag's unencoded payload | [gitformat-signature](https://git-scm.com/docs/gitformat-signature), read 2026-10-13 |
+| Signal | A sender-key message: its serialized content, then its signature appended raw at a fixed length (`const SIGNATURE_LEN: usize = 64;`), split off as the last bytes | libsignal [`rust/protocol/src/protocol.rs`](https://github.com/signalapp/libsignal/blob/v0.109.3/rust/protocol/src/protocol.rs) at v0.109.3, read 2026-12-16 |
+| Noise | One fixed length for the authentication data: "A single fixed length is simpler than supporting variable-length tags." | [Noise](https://noiseprotocol.org/noise.html) revision 34, §15.1, read 2026-12-16 |
 | JWS, DSSE | Payload and signature as base64 members of a JSON object | RFC 7515 §7.2.1, DSSE `envelope.md`, read 2026-10-13 |
 
 **Where ours differs:**
-- git's layout, a fixed overhead, where base64 members make the envelope a third larger.
-- The recipient is signed, which git does not need: it stops a recipient passing a message on, the flaw of this order ("surreptitious forwarding") that Davis ([USENIX 2001](https://www.usenix.org/legacy/publications/library/proceedings/usenix01/davis.html), read 2026-11-25) and age's author ([words.filippo.io](https://words.filippo.io/dispatches/age-authentication/), read 2026-10-13) name. The namespace names no domain, against `ssh-keygen(1)`'s advice of `NAMESPACE@YOUR.DOMAIN` (`ssh-keygen.1` at openssh-portable `325d965d`, read 2026-10-17): an identity belongs to no server (§11.15).
+- Raw, with no length prefix and no delimiter, where JWS and DSSE carry base64 members: the envelope's identity names the one key type, which fixes the signature's length, so a prefix would state that length a second time.
+- The recipient is signed, in the envelope's `to`: it stops a recipient passing a message on, the flaw of this order ("surreptitious forwarding") that Davis ([USENIX 2001](https://www.usenix.org/legacy/publications/library/proceedings/usenix01/davis.html), read 2026-11-25) and age's author ([words.filippo.io](https://words.filippo.io/dispatches/age-authentication/), read 2026-10-13) name.
 - One signature, verified on the line exactly as decrypted: the rules gitsign (GHSA-7rmh-48mx-2vwc), GitLab (issue 407252) and git before 2.20 broke (read 2026-10-13).
 - No sender is kept at rest (§13, §15.8), as Signal's subpoena answers hold only "the date and time a user registered" and the last connection ([signal.org/bigbrother](https://signal.org/bigbrother/), read 2026-11-25); but no sealed sender, since the limits and the ACL count the sender's pass.
 
