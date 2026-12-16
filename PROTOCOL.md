@@ -1512,10 +1512,10 @@ This table gives each security property, the party that the property holds again
 | Property | Against whom | Holds while | Rests on |
 |---|---|---|---|
 | Confidentiality of a message's content | a party that holds the ciphertext, the server included, and that party with a quantum computer later (Section 15.10) | the prekey that the message is sealed to has not leaked (Section 15.5) | the confidentiality and integrity of the age v1 file format [age] with one `mlkem768x25519` stanza (Section 9.4), whose stanza is HPKE [RFC 9180] with the MLKEM768-X25519 KEM [draft-ietf-hpke-pq-03], the X-Wing construction [X-Wing] |
-| Confidentiality against a substituted prekey | an active attacker, the server included | the address reached the sender intact (Section 15.1), the mailbox's signing keys are not stolen (Section 15.5), and no quantum computer can forge a signature (Section 15.10). | EUF-CMA of the signer's key type under SSHSIG (Sections 3.2, 5, 6); second-preimage resistance of SHA-384 (Section 4.2) |
+| Confidentiality against a substituted prekey | an active attacker, the server included | the address reached the sender intact (Section 15.1), the mailbox's signing keys are not stolen (Section 15.5), and ML-DSA-87 is not broken (Section 15.10). | EUF-CMA of ML-DSA-87 [FIPS 204] (Sections 3.2, 5, 6); second-preimage resistance of SHA-384 (Section 4.2) |
 | Forward secrecy | a party that steals the mailbox's keys later | from the deletion of every prekey that the message could be encrypted to, which Section 15.3 bounds. | a client's real deletion of prekeys (Sections 12.4, 15.3); the first row |
-| Sender authentication | any party without the signer's private key, the server and the recipient included | the sender's signing keys are not stolen (Section 15.5), and no quantum computer can forge a signature (Section 15.10). | EUF-CMA of Ed25519 [BCJZ] and of ECDSA P-256, under SSHSIG and in a certificate's own signature (Sections 3.1, 3.2, 5.2); collision resistance of SHA-512 (Section 3.2), and of SHA-256 for a security key's signature (Section 3.2); second-preimage resistance of SHA-384 (Section 4.2); sign-then-encrypt [ADR] |
-| Recipient binding (no surreptitious forwarding) | a recipient that forwards a signed message to a third mailbox as a message from the sender | sender authentication holds | the namespace and `to`, both inside the signature (Sections 9.2, 15.4; Section 12.3, checks 5 and 6) [Davis] [ADR] |
+| Sender authentication | any party without the signer's private key, the server and the recipient included | the sender's signing keys are not stolen (Section 15.5), and ML-DSA-87 is not broken (Section 15.10). | SUF-CMA of ML-DSA-87 [FIPS 204], on a message, a statement and a certificate (Sections 3.1, 3.2, 7); second-preimage resistance of SHA-384 (Section 4.2); sign-then-encrypt [ADR] |
+| Recipient binding (no surreptitious forwarding) | a recipient that forwards a signed message to a third mailbox as a message from the sender | sender authentication holds | `to`, inside the signed line (Sections 9.1, 15.4; Section 12.3, checks 5 and 6) [Davis] [ADR] |
 | Key-compromise impersonation resistance | a party that holds the mailbox's stolen prekey | sender authentication holds | the signature, by a key apart from the prekey (Section 15.4) [ADR] |
 | Replay and duplicates | the server | the mailbox runs in one place, and keeps its replay set (Section 15.9). | checks 6, 8 and 9 (Section 12.3), with `sent_at` and `msg_id` inside the signature |
 
@@ -1593,13 +1593,11 @@ Dromas protects a message's content from everyone but the message's recipient. D
 ### 15.4. Sender authentication
 
 - **Each message carries the sender's signature inside the encryption.** The signature is by the sender's identity, or by a working key that the identity certified, and the recipient verifies the signature. The signature resists key-compromise impersonation, so a leaked prekey lets nobody forge a sender to the prekey's mailbox [ADR].
-- **The signature is bound to the recipient by the namespace and by the envelope's `to`.** So a recipient cannot forward a signed message to a third mailbox as a message from the sender. That forwarding is the known flaw of signing before encrypting [Davis]. The sender's signature names the recipient, the encrypted plaintext names the sender, and the reader refuses a name that does not match [ADR].
+- **The signature is bound to the recipient by the envelope's `to`, inside the signed line.** So a recipient cannot forward a signed message to a third mailbox as a message from the sender. That forwarding is the known flaw of signing before encrypting [Davis]. The sender's signature names the recipient, the encrypted plaintext names the sender, and the reader refuses a name that does not match [ADR].
 - **The signature is not deniable toward a recipient.** A recipient can show anyone what a sender signed. That is both an audit trail for programs that act on messages and a privacy cost. The server keeps no message signature, and can prove nothing about who sent what.
 - **A message that a mailbox cannot decrypt has no sender at all.** The server keeps no sender (Section 13). So a mailbox restored without its prekeys cannot learn whom to ask to send the message again.
 - **A reader decrypts before it verifies.** Until the signature is checked, the reader handles bytes that nobody vouched for: first age's, then the envelope's. By design, age accepts files from anyone, and a reader acks a refused message whatever the reason for the refusal, so neither the server nor the sender learns which check failed. The one exception is check 7's read of a sender's revocations, which tells the server which senders the reader has verified (Section 15.8). Each part of the plaintext has one place, and nothing is searched for (Section 9.2).
-- **A security key's signature proves that its authenticator claimed a user was present, and nothing more (Section 3.2).** The key and its signatures carry no attestation (`PROTOCOL.u2f`), so a verifier has no evidence that an authenticator holds the key at all: a key in software makes the same signatures. A verifier reads neither the counter nor any flag but user presence. The cost of the rule: a security key enrolled to sign without a touch (`ssh-keygen -O no-touch-required`) cannot be an identity, since each of its signatures lacks the flag.
-- **A security key's point may also be a working key of the security key's plain type.** A certified key is compared with the identity key byte for byte (Section 5.2), and the two wire keys differ in their type, so an `sk-ssh-ed25519@openssh.com` identity can certify the `ssh-ed25519` key of its own point, and an `sk-ecdsa-sha2-nistp256@openssh.com` identity the `ecdsa-sha2-nistp256` key of its own point. The two types sign different bytes (Section 3.2).
-- **A verifier accepts both (r, s) and (r, n − s) as a P-256 signature, and nothing depends on a signature having one set of bytes (Section 3.2).** A message's id is the ciphertext's hash, and a send names a prekey statement by the hash of the statement alone (Section 11.10).
+- **No party without the signing key turns one signature into another.** ML-DSA is strongly unforgeable (FIPS 204 Section 3.1), and a signature has one length (Section 3.2). A signer's own two signatures of the same bytes differ (Section 3.2), so nothing depends on a signature having one set of bytes: a message's id is the ciphertext's hash, and a send names a prekey statement by the hash of the statement alone (Section 11.10).
 - **Encryption with age to a public key authenticates nobody.** Only the signature inside makes a message the sender's. The padding after the signature is unsigned, and is never read.
 - **A malformed identity document is evidence of tampering, and so is an identity document that does not hash to the address.** A well-formed identity document of a key type that a reader does not verify is not evidence of tampering (Section 4.1).
 - **A refusal blocks no sender, because the sender may not have written the message.** A forgery may be the operator framing the sender. A message under a revoked certificate may be a thief's, and the thief's signature verifies.
@@ -1617,11 +1615,7 @@ Dromas protects a message's content from everyone but the message's recipient. D
 - **A registration needs the identity to choose the key, and needs the holder of the signer's key to be present.** The signer shows that the identity chose the key. A pass at most an hour old shows that the holder is present. Only a party that has the identity key, or a working key under a certificate of that identity, can register that identity. A party that finds a leaked prekey statement cannot register the statement (Section 11.7, step 7).
 - **A revocation of certificates does not cover the identity's own signature (Section 10.2).** Refusing the identity's signature would stop no thief, because the party that has the identity key makes a certificate above any revocation just as easily. A revocation of certificates answers a stolen working key, and for that purpose needs nothing of the identity's signatures.
 - **If the identity key is lost, only a revocation record made in advance can revoke the address (Section 12.5).** Without such a record, the address stops accepting messages once its prekey ends, and the address's correspondents are told the new address out of band. Anyone who has such a record can revoke the address, and a revocation of an address is permanent.
-- **SSHSIG does not sign the signing-key field.** So a signature can be carried under any certificate of the key that made the signature.
-- **A prekey statement signs the rank of the prekey statement's signer (Section 6).** So a verifier refuses a prekey statement carried under a certificate of another rank. So an older prekey statement cannot stand above a sender's latest `(c, p)` under a later certificate of the same key. The same prekey statement cannot pass a revocation of certificates that covers the certificate that the working key signed under.
-- **A pass and a message sign no rank, so a certified key is never the identity key, and every certificate certifies a new working key (Section 5.2).** Without these rules:
-  - The identity's own signature on a pass or a message could be carried under a certificate of the identity key. That signature would then read as a working key's signature.
-  - A working key's signature on a pass or a message under a certificate of certificate serial s1 could be carried under a certificate of the same key at a higher certificate serial, s2. A verifier would then accept that signature past a revocation of certificates through s1.
+- **Every signature names its signer in what it signs (Section 5.2).** A prekey statement and a pass sign their signer's rank, and an envelope signed under a certificate signs that certificate. So no signature can be carried under another signer: an older prekey statement cannot stand above a sender's latest `(c, p)` under a later certificate of the same key, a signature under a revoked certificate cannot pass as one under a later certificate, and the identity's own signature never reads as a working key's.
 - **A server counts the identity's acts apart from a working key's acts (Section 11.5).** So the holder of a stolen working key cannot stop the identity from revoking that key's certificate, or from renewing under a new certificate.
 - **A stolen working key signs messages that every reader accepts until the key's certificate ends, through any server, or until a reader sees a revocation of that certificate.**
   - A server accepts a prekey statement under a certificate that runs at most the server's maximum (Section 11.18).
@@ -1713,13 +1707,15 @@ Dromas protects a message's content from everyone but the message's recipient. D
 ### 15.10. Post-quantum
 
 - **Content is protected against harvest-now-decrypt-later, because every prekey is post-quantum.** Against a quantum computer, that protection rests on ML-KEM-768 and SHA3-256 [X-Wing].
-- **Future content, not only authenticity, rests on the classical signature until a mailbox uses a post-quantum signature type.** An active adversary with a quantum computer signs prekey statements in the mailbox's name, and senders encrypt to those prekey statements.
-- **Signatures are classical: Ed25519 or P-256, a security key's included.** A forgery needs a quantum computer at signing time. The transferable audit trail stays valid until such a computer exists. A post-quantum signature key would be added as an identity key type inside v1 (Section 14). A mailbox that moves to such a key gets a new address, because an address commits to one identity key (Section 4.2), and every peer has to learn the new address, as it learned the old one (Section 15.1).
+- **Every signature is post-quantum:** every identity key and every working key is an ML-DSA-87 key (Section 3.1).
+- **Against an active attacker, future content rests on ML-DSA-87 as well.** An attacker that can forge an ML-DSA-87 signature signs prekey statements in a mailbox's name, with an `mlkem768x25519` recipient of the attacker's own, X25519 half included, and senders encrypt to those prekey statements. The X25519 half protects only ciphertext that a passive attacker records.
+- **Every address rests on ML-DSA-87 alone, and this protocol has no recovery key.** A break of ML-DSA-87 forges every mailbox's prekey statements, passes, messages, certificates and revocations at once, so anyone can then sign as any address and revoke it. No statement can name a successor address, because that statement would be an ML-DSA-87 signature too. So a break of ML-DSA-87 re-addresses every mailbox: each owner makes an identity of another key type, and every peer learns the new address out of band, as it learned the old one (Section 15.1). Every client verifies ML-DSA-87 (Section 4.1), so a protocol without it is a new version (Section 14).
+- **Signatures and content are at different security categories.** ML-DSA-87 is at NIST's security category 5 (FIPS 204 Table 1), and ML-KEM-768 at category 3 [FIPS 203].
 - **The TLS connections are separate.** Each TLS connection is protected as its endpoints negotiate.
 
 ## 16. Test vectors
 
-`testdata/vectors/` has the conformance vectors: scenarios, each one file or the files that share one name, and the fixtures that scenarios share, such as mailboxes A, B, and C. `testdata/vectors/README.md` gives each scenario's expected outcome, describes the vectors' format, and says how each vector is checked. A conforming client meets every vector of the parts it implements. The crypto and container vectors are checked by `age`, `head`, `sed`, `ssh-keygen`, and `openssl`, which are tools written outside this project. The keys of the crypto and container vectors are published test keys. No stock tool signs as a security key without one, so this project's code makes the vectors of the two security-key types, and `ssh-keygen` checks them.
+`testdata/vectors/` has the conformance vectors: scenarios, each one file or the files that share one name, and the fixtures that scenarios share, such as mailboxes A, B, and C. `testdata/vectors/README.md` gives each scenario's expected outcome, describes the vectors' format, and says how each vector is checked. A conforming client meets every vector of the parts it implements. The crypto and container vectors are checked by `age`, `openssl` and other tools written outside this project. The keys of the crypto and container vectors are published test keys. The vectors' signatures are made with the deterministic variant of ML-DSA (FIPS 204 Section 3.4), so that a vector made again has the same bytes; a verifier verifies them as it verifies a hedged signature (Section 3.2).
 
 <!-- vale off -->
 ## 17. References
@@ -1729,41 +1725,37 @@ Dromas protects a message's content from everyone but the message's recipient. D
 - **[age]** C2SP, "age", v1.1.0, read 2026-11-02, <https://c2sp.org/age@v1.1.0>.
 - **[BIP 173]** Wuille, P. and G. Maxwell, "Base32 address format for native v0-16 witness outputs", BIP 173, March 2017, <https://github.com/bitcoin/bips/blob/master/bip-0173.mediawiki>.
 - **[draft-ietf-hpke-pq-03]** Barnes, R. and D. Connolly, "Post-Quantum and Post-Quantum/Traditional Hybrid Algorithms for HPKE", Work in Progress, Internet-Draft, draft-ietf-hpke-pq-03, 6 November 2025, <https://datatracker.ietf.org/doc/html/draft-ietf-hpke-pq-03>.
-- **[draft-ietf-sshm-cert-03]** Miller, D., "SSH Certificate Format", Work in Progress, Internet-Draft, draft-ietf-sshm-cert-03, 17 November 2026, <https://datatracker.ietf.org/doc/html/draft-ietf-sshm-cert-03>.
 - **[FIPS 180-4]** National Institute of Standards and Technology, "Secure Hash Standard (SHS)", FIPS PUB 180-4, DOI 10.6028/NIST.FIPS.180-4, August 2015, <https://csrc.nist.gov/pubs/fips/180-4/upd1/final>.
-- **[FIPS 186-5]** National Institute of Standards and Technology, "Digital Signature Standard (DSS)", FIPS PUB 186-5, DOI 10.6028/NIST.FIPS.186-5, February 2023, <https://csrc.nist.gov/pubs/fips/186-5/final>.
-- **[PROTOCOL.sshsig]** OpenSSH, "PROTOCOL.sshsig", OpenSSH 10.6p1, <https://github.com/openssh/openssh-portable/blob/V_10_6_P1/PROTOCOL.sshsig>.
+- **[FIPS 204]** National Institute of Standards and Technology, "Module-Lattice-Based Digital Signature Standard", FIPS PUB 204, DOI 10.6028/NIST.FIPS.204, August 2024, <https://csrc.nist.gov/pubs/fips/204/final>.
 - **[RFC 1123]** Braden, R., Ed., "Requirements for Internet Hosts - Application and Support", RFC 1123, DOI 10.17487/RFC1123, October 1989, <https://www.rfc-editor.org/info/rfc1123/>.
 - **[RFC 2119]** Bradner, S., "Key words for use in RFCs to Indicate Requirement Levels", RFC 2119, DOI 10.17487/RFC2119, March 1997, <https://www.rfc-editor.org/info/rfc2119/>.
 - **[RFC 3339]** Klyne, G. and C. Newman, "Date and Time on the Internet: Timestamps", RFC 3339, DOI 10.17487/RFC3339, July 2002, <https://www.rfc-editor.org/info/rfc3339/>.
 - **[RFC 3986]** Berners-Lee, T., Fielding, R., and L. Masinter, "Uniform Resource Identifier (URI): Generic Syntax", RFC 3986, DOI 10.17487/RFC3986, January 2005, <https://www.rfc-editor.org/info/rfc3986/>.
 - **[RFC 4151]** Kindberg, T. and S. Hawke, "The 'tag' URI Scheme", RFC 4151, DOI 10.17487/RFC4151, October 2005, <https://www.rfc-editor.org/info/rfc4151/>.
-- **[RFC 4251]** Ylonen, T. and C. Lonvick, Ed., "The Secure Shell (SSH) Protocol Architecture", RFC 4251, DOI 10.17487/RFC4251, January 2006, <https://www.rfc-editor.org/info/rfc4251/>.
-- **[RFC 4253]** Ylonen, T. and C. Lonvick, Ed., "The Secure Shell (SSH) Transport Layer Protocol", RFC 4253, DOI 10.17487/RFC4253, January 2006, <https://www.rfc-editor.org/info/rfc4253/>.
 - **[RFC 4648]** Josefsson, S., "The Base16, Base32, and Base64 Data Encodings", RFC 4648, DOI 10.17487/RFC4648, October 2006, <https://www.rfc-editor.org/info/rfc4648/>.
 - **[RFC 5234]** Crocker, D., Ed. and P. Overell, "Augmented BNF for Syntax Specifications: ABNF", RFC 5234, DOI 10.17487/RFC5234, January 2008, <https://www.rfc-editor.org/info/rfc5234/>.
-- **[RFC 5656]** Stebila, D. and J. Green, "Elliptic Curve Algorithm Integration in the Secure Shell Transport Layer", RFC 5656, DOI 10.17487/RFC5656, December 2009, <https://www.rfc-editor.org/info/rfc5656/>.
+- **[RFC 5280]** Cooper, D., Santesson, S., Farrell, S., Boeyen, S., Housley, R., and W. Polk, "Internet X.509 Public Key Infrastructure Certificate and Certificate Revocation List (CRL) Profile", RFC 5280, DOI 10.17487/RFC5280, May 2008, <https://www.rfc-editor.org/info/rfc5280/>.
 - **[RFC 6585]** Nottingham, M. and R. Fielding, "Additional HTTP Status Codes", RFC 6585, DOI 10.17487/RFC6585, April 2012, <https://www.rfc-editor.org/info/rfc6585/>.
 - **[RFC 7405]** Kyzivat, P., "Case-Sensitive String Support in ABNF", RFC 7405, DOI 10.17487/RFC7405, December 2014, <https://www.rfc-editor.org/info/rfc7405/>.
 - **[RFC 7493]** Bray, T., Ed., "The I-JSON Message Format", RFC 7493, DOI 10.17487/RFC7493, March 2015, <https://www.rfc-editor.org/info/rfc7493/>.
-- **[RFC 8032]** Josefsson, S. and I. Liusvaara, "Edwards-Curve Digital Signature Algorithm (EdDSA)", RFC 8032, DOI 10.17487/RFC8032, January 2017, <https://www.rfc-editor.org/info/rfc8032/>.
 - **[RFC 8174]** Leiba, B., "Ambiguity of Uppercase vs Lowercase in RFC 2119 Key Words", RFC 8174, DOI 10.17487/RFC8174, May 2017, <https://www.rfc-editor.org/info/rfc8174/>.
 - **[RFC 8259]** Bray, T., Ed., "The JavaScript Object Notation (JSON) Data Interchange Format", RFC 8259, DOI 10.17487/RFC8259, December 2017, <https://www.rfc-editor.org/info/rfc8259/>.
 - **[RFC 8594]** Wilde, E., "The Sunset HTTP Header Field", RFC 8594, DOI 10.17487/RFC8594, May 2019, <https://www.rfc-editor.org/info/rfc8594/>.
-- **[RFC 8709]** Harris, B. and L. Velvindron, "Ed25519 and Ed448 Public Key Algorithms for the Secure Shell (SSH) Protocol", RFC 8709, DOI 10.17487/RFC8709, February 2020, <https://www.rfc-editor.org/info/rfc8709/>.
 - **[RFC 9110]** Fielding, R., Ed., Nottingham, M., Ed., and J. Reschke, Ed., "HTTP Semantics", RFC 9110, DOI 10.17487/RFC9110, June 2022, <https://www.rfc-editor.org/info/rfc9110/>.
 - **[RFC 9111]** Fielding, R., Ed., Nottingham, M., Ed., and J. Reschke, Ed., "HTTP Caching", RFC 9111, DOI 10.17487/RFC9111, June 2022, <https://www.rfc-editor.org/info/rfc9111/>.
 - **[RFC 9457]** Nottingham, M., Wilde, E., and S. Dalal, "Problem Details for HTTP APIs", RFC 9457, DOI 10.17487/RFC9457, July 2023, <https://www.rfc-editor.org/info/rfc9457/>.
 - **[RFC 9562]** Davis, K., Peabody, B., and P. Leach, "Universally Unique IDentifiers (UUIDs)", RFC 9562, DOI 10.17487/RFC9562, May 2024, <https://www.rfc-editor.org/info/rfc9562/>.
 - **[RFC 9745]** Dalal, S. and E. Wilde, "The Deprecation HTTP Response Header Field", RFC 9745, DOI 10.17487/RFC9745, March 2025, <https://www.rfc-editor.org/info/rfc9745/>.
+- **[RFC 9881]** Massimo, J., Kampanakis, P., Turner, S., and B. E. Westerbaan, "Internet X.509 Public Key Infrastructure -- Algorithm Identifiers for the Module-Lattice-Based Digital Signature Algorithm (ML-DSA)", RFC 9881, DOI 10.17487/RFC9881, October 2025, <https://www.rfc-editor.org/info/rfc9881/>.
 
 ### 17.2. Informative References
 
 - **[ADR]** An, J. H., Dodis, Y., and T. Rabin, "On the Security of Joint Signature and Encryption", EUROCRYPT 2002, LNCS 2332, <https://cims.nyu.edu/~dodis/ps/signcrypt.pdf>.
 - **[AEP-158]** API Enhancement Proposals, "Pagination", AEP-158, <https://aep.dev/158/>.
 - **[AEP-193]** API Enhancement Proposals, "Errors", AEP-193, <https://aep.dev/193/>.
-- **[BCJZ]** Brendel, J., Cremers, C., Jackson, D., and M. Zhao, "The Provable Security of Ed25519: Theory and Practice", IEEE S&P 2021, <https://dennis-jackson.uk/assets/pdfs/ed25519.pdf>.
 - **[Davis]** Davis, D., "Defective Sign & Encrypt in S/MIME, PKCS#7, MOSS, PEM, PGP, and XML", USENIX Annual Technical Conference 2001, <https://www.usenix.org/legacy/publications/library/proceedings/usenix01/full_papers/davis/davis.pdf>.
+- **[FIPS 203]** National Institute of Standards and Technology, "Module-Lattice-Based Key-Encapsulation Mechanism Standard", FIPS PUB 203, DOI 10.6028/NIST.FIPS.203, August 2024, <https://csrc.nist.gov/pubs/fips/203/final>.
+- **[RFC 5958]** Turner, S., "Asymmetric Key Packages", RFC 5958, DOI 10.17487/RFC5958, August 2010, <https://www.rfc-editor.org/info/rfc5958/>.
 - **[RFC 6648]** Saint-Andre, P., Crocker, D., and M. Nottingham, "Deprecating the "X-" Prefix and Similar Constructs in Application Protocols", RFC 6648, DOI 10.17487/RFC6648, June 2012, <https://www.rfc-editor.org/info/rfc6648/>.
 - **[RFC 7457]** Sheffer, Y., Holz, R., and P. Saint-Andre, "Summarizing Known Attacks on Transport Layer Security (TLS) and Datagram TLS (DTLS)", RFC 7457, DOI 10.17487/RFC7457, February 2015, <https://www.rfc-editor.org/info/rfc7457/>.
 - **[RFC 8555]** Barnes, R., Hoffman-Andrews, J., McCarney, D., and J. Kasten, "Automatic Certificate Management Environment (ACME)", RFC 8555, DOI 10.17487/RFC8555, March 2019, <https://www.rfc-editor.org/info/rfc8555/>.
@@ -1774,36 +1766,15 @@ Dromas protects a message's content from everyone but the message's recipient. D
 - **[X-Wing]** Barbosa, M., Connolly, D., Duarte, J. D., Kaiser, A., Schwabe, P., Varner, K., and B. Westerbaan, "X-Wing: The Hybrid KEM You've Been Looking For", IACR Communications in Cryptology 1(1), 2024, DOI 10.62056/a3qj89n4e, <https://doi.org/10.62056/a3qj89n4e>.
 
 <!-- vale on -->
-## Appendix A. Where `ssh-keygen` differs (informative)
+## Appendix A. Where OpenSSL differs (informative)
 
-`ssh-keygen -Y verify` checks a signature, but does not define one. So a client built on the tool checks a signature against Section 3.2 itself. Acceptance by the stock tools is not sufficient: a message that `age` decrypts and whose signature `ssh-keygen -Y verify` accepts is not thereby a message that a reader accepts, because a reader makes every check of Sections 3.2 and 12.3. `ssh-keygen -Y verify` accepts these forms, which Section 3.2 refuses:
+`openssl pkeyutl -verify` checks an ML-DSA signature, but does not define a signature of this protocol. Acceptance by the stock tools is not sufficient: a message that `age` decrypts and whose signature `openssl pkeyutl -verify` accepts is not thereby a message that a reader accepts, because a reader makes every check of Sections 3.2, 4.1, 5.4 and 12.3. OpenSSL 4.1.0 accepts these, which this protocol refuses:
 
-- a BEGIN line ending in CRLF;
-- whitespace anywhere in the base64;
-- other line lengths;
-- a NUL before the final LF;
-- anything after the END line;
-- version 0;
-- `sha256`;
-- a non-empty reserved field;
-- a string that ends in a NUL and that no signature covers;
-- an ECDSA number with leading zero bytes, up to 2,049 bytes in all.
+- **A key of another algorithm.** The tool verifies under whatever algorithm the key names, ML-DSA-44 and ML-DSA-65 among them. So a client built on the tool checks that the bytes after an identity document's tag line, and a certificate's working key, are `mldsa87-spki` (Section 4.1).
+- **Bytes after the SubjectPublicKeyInfo.** The tool reads a DER key file and ignores bytes after its SubjectPublicKeyInfo. So such a client checks a document's length itself.
+- **A key in PEM.** The tool reads a key in PEM as well as in DER. A document and a certificate carry DER alone.
 
-The tool's builds also differ from Sections 3.2 and 4.1:
-
-- **An Ed25519 signature's R.** OpenSSH's own Ed25519 from 10.6p1, libsodium's, used where libcrypto has none, refuses the neutral R. That Ed25519 accepts R with a point of order 2 or 4 added, and refuses R with a point of order 8 added.
-- **An Ed25519 signature's S.** `ssh-keygen` accepts S + L before 10.3p1 on OpenSSL's Ed25519, and before 10.4p1 on its own Ed25519.
-- **An Ed25519 key.** OpenSSH before 10.6p1 accepts small-order and non-canonical keys. So a client checks Ed25519 keys itself.
-- **A P-256 key's coordinates.** OpenSSH up to 10.2p1 refuses a coordinate of 128 bits or fewer, or of n − 1 or more. OpenSSH from 10.3p1 accepts such a coordinate.
-- **A P-256 key at all.** OpenSSH built without OpenSSL reads no P-256 key, `sk-ecdsa-sha2-nistp256@openssh.com` included. So a client built on such an OpenSSH does not verify every type that Section 4.1 defines.
-- **A security key at all.** OpenSSH built without security-key support (`--disable-security-key`) reads neither security-key type. So a client built on such an OpenSSH does not verify every type that Section 4.1 defines.
-- **A security key's signature.** `ssh-keygen -Y verify` accepts flags without user presence, and accepts a `webauthn-sk-ecdsa-sha2-nistp256@openssh.com` signature for an `sk-ecdsa-sha2-nistp256@openssh.com` key, in an SSHSIG and on a certificate. So a client built on the tool reads the signature's type and flags itself.
-- **Certificates.** `ssh-keygen -Y verify` accepts a certificate with a second principal, a critical option, extensions out of order or given twice, or a validity of `forever`. The tool checks no key id, and knows a serial only through a revocation list. So a client built on the tool reads those fields from the certificate itself.
-
-Go's libraries also differ from Section 4.1:
-
-- **An Ed25519 key.** `crypto/ed25519` accepts small-order and non-canonical keys. So a client on that library checks Ed25519 keys itself.
-- **A P-256 key's coordinates.** `golang.org/x/crypto/ssh` accepts a coordinate of 128 bits or fewer, or of n − 1 or more.
+The tool checks none of the protocol's own rules: a tag line, an address, a rank, a certificate's window, or a revocation.
 
 ## Appendix B. Collected ABNF
 
@@ -1834,74 +1805,57 @@ bech32-char                = "0" / %x32-39 / %x61 / %x63-68 / %x6A-6E / %x70-7A
 bech32-hrp-char            = %x21-40 / %x5B-7E   ; printable ASCII but A-Z
 BWS                        = <BWS, see [RFC 9110], Section 5.6.3>
 capability-name            = %x61-7A *63( %x61-7A / DIGIT / "_" )
+certificate-statement      = %s"dromas-cert-v1" LF address LF serial LF time LF time LF
+                             base64-nonempty LF
 content-range-206          = "bytes" SP range-number "-" range-number "/" range-number
 dns-char                   = %x61-7A / DIGIT
 dns-label                  = dns-char [ *61( dns-char / "-" ) dns-char ]
 dns-name                   = dns-label *( "." dns-label )   ; at most 253 characters
-domain                     = domain-label 1*( "." domain-label )
-domain-label               = ( ALPHA / DIGIT ) [ *61( ALPHA / DIGIT / "-" ) ( ALPHA / DIGIT ) ]
 envelope-line              = 1*( %x00-09 / %x0B-FF ) LF   ; the envelope (Section 9.1)
 full-date                  = <full-date, see [RFC 3339], Section 5.6>
-identity-document          = %s"dromas-v1" LF key-type SP base64-nonempty LF
+identity-document          = %s"dromas-v1" LF spki
 implementation-text        = 1*128%x21-7E
 IPv6address                = <IPv6address, see [RFC 3986], Section 3.2.2>
-key-name                   = 1*( %x21-2B / %x2D-3F / %x41-7E )   ; printable ASCII, no "," or "@"
-key-type                   = key-name [ "@" domain ]   ; at most 64 characters
 lowhexdig                  = DIGIT / %x61-66   ; HEXDIG in lowercase
 message-id                 = 64lowhexdig
+mldsa87-spki               = %x30.82.0A.32.30.0B.06.09.60.86.48.01.65.03.04.03.13
+                             %x03.82.0A.21.00 2592OCTET
 msg-id                     = 8lowhexdig "-" 4lowhexdig "-" 4lowhexdig "-" 4lowhexdig "-"
                              12lowhexdig   ; the UUID of [RFC 9562], Section 4, in lowercase
-msg-namespace              = %s"dromas-msg-v1:" address
 not-after-param            = "not_after" BWS "=" BWS DQUOTE time DQUOTE
+other-spki                 = <a SubjectPublicKeyInfo of another algorithm, in DER, see [RFC 5280], Section 4.1.2.7>
 OWS                        = <OWS, see [RFC 9110], Section 5.6.3>
 padding                    = *"."   ; Section 9.3
 pass-authorization         = %s"dromas-pass" SP
                              %s"address=" DQUOTE address DQUOTE "," SP
+                             %s"rank=" DQUOTE rank DQUOTE "," SP
                              %s"not_after=" DQUOTE time DQUOTE "," SP
                              %s"signature=" DQUOTE base64-nonempty DQUOTE
 pass-credentials           = pass-scheme 1*SP [ pass-gap ] pass-params [ pass-gap ]
 pass-gap                   = 1*( OWS "," ) OWS   ; empty list elements skipped
-pass-namespace             = %s"dromas-pass-v1:" address
-pass-params                = address-param pass-gap not-after-param pass-gap signature-param
-                             / address-param pass-gap signature-param pass-gap not-after-param
-                             / not-after-param pass-gap address-param pass-gap signature-param
-                             / not-after-param pass-gap signature-param pass-gap address-param
-                             / signature-param pass-gap address-param pass-gap not-after-param
-                             / signature-param pass-gap not-after-param pass-gap address-param
+pass-param                 = address-param / rank-param / not-after-param / signature-param
+pass-params                = pass-param 3( pass-gap pass-param )
 pass-scheme                = "dromas-pass"
-pass-statement             = %s"dromas-pass-v1" LF address LF server-name LF time LF
-plaintext                  = envelope-line ssh-signature padding
+pass-statement             = %s"dromas-pass-v1" LF address LF rank LF server-name LF time LF
+plaintext                  = envelope-line signature padding
 policy-version             = version-number "." version-number
-prekey-namespace           = %s"dromas-prekey-v1:" address
 prekey-statement           = %s"dromas-prekey-v1" LF address LF rank LF serial LF
                              age-recipient LF time LF
 range-asked                = "bytes=" 1*DIGIT "-"
 range-number               = "0" / %x31-39 *DIGIT   ; no leading zero
 rank                       = "0" / serial
+rank-param                 = "rank" BWS "=" BWS ( rank / DQUOTE rank DQUOTE )
 revocation-of-address      = %s"dromas-revoke-v1" LF address LF
 revocation-of-certificates = %s"dromas-revoke-certs-v1" LF address LF serial LF
-revoke-certs-namespace     = %s"dromas-revoke-certs-v1:" address
-revoke-namespace           = %s"dromas-revoke-v1:" address
 serial                     = %x31-39 *15DIGIT   ; no leading zero
 server-host                = dns-name / "[" IPv6address "]"   ; in lowercase
 server-name                = server-host [ ":" server-port ]
 server-port                = %x31-39 *4DIGIT   ; no leading zero, at most 65535,
-                                                 ; and neither 80 nor 443
-signature-even             = signature-groups LF
-signature-groups           = *16( 4base64-char ) ( 4base64-char / base64-final )
-signature-line             = 70base64-char LF
-signature-odd              = 68base64-char
-                             ( 2base64-char LF 2base64-char [ signature-groups ]
-                             / 2base64-char LF base64-char-by-4 "="
-                             / base64-char base64-char-by-16 LF "==" ) LF
-                             ; a group of 4 split across the last two lines
+                                               ; and neither 80 nor 443
+signature                  = 4627OCTET   ; Section 3.2
 signature-param            = "signature" BWS "=" BWS
                              ( base64-token / DQUOTE base64-nonempty DQUOTE )
-signature-text             = *( 2signature-line ) ( signature-even / signature-odd )
-                             ; two lines of 70 hold 35 groups of 4
-ssh-signature              = %s"-----BEGIN SSH SIGNATURE-----" LF
-                             signature-text
-                             %s"-----END SSH SIGNATURE-----" LF
+spki                       = mldsa87-spki / other-spki
 statement-hash             = 64lowhexdig
 time                       = full-date %s"T" time-hour ":" time-minute ":" time-sec %s"Z"
 time-hour                  = <time-hour, see [RFC 3339], Section 5.6>
