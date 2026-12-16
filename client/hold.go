@@ -399,7 +399,7 @@ func Fatal(err error) bool {
 	switch {
 	case err == nil, Transient(err):
 		return false
-	case errors.As(err, &re), errors.As(err, &fe), errors.As(err, &ae), errors.As(err, &rf), errors.Is(err, ErrNoUserPresence):
+	case errors.As(err, &re), errors.As(err, &fe), errors.As(err, &ae), errors.As(err, &rf):
 		return true
 	}
 	return false

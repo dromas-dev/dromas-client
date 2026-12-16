@@ -7,6 +7,7 @@ package forge
 
 import (
 	"bytes"
+	"crypto/mldsa"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -20,7 +21,6 @@ import (
 	"filippo.io/age"
 	"github.com/dromas-dev/dromas-client/internal/fakeserver"
 	"github.com/dromas-dev/dromas-client/protocol"
-	"golang.org/x/crypto/ssh"
 )
 
 // ReadOf reports whether r is a read of a mailbox, GET /v1/<address>, and of
@@ -66,6 +66,7 @@ func Serve(t testing.TB, s *fakeserver.Server, w http.ResponseWriter, r *http.Re
 	case rec.Code == http.StatusGone && protocol.Unmarshal(rec.Body.Bytes(), &p) == nil && p.Record != nil:
 		br.Identity = p.Record.Identity
 		br.Prekey, br.PrekeySignature = s.Prekey(a)
+		br.Certificate, br.CertificateSignature = s.CurrentCertificate(a)
 	default:
 		t.Fatalf("an operator edits the read of a mailbox, and the server answered %d", rec.Code)
 	}
@@ -164,10 +165,10 @@ func Line(t testing.TB, doc []byte, from, to protocol.Address, body string, at t
 	return l
 }
 
-// Sign signs an envelope's line for a recipient, as the stock tools do.
-func Sign(t testing.TB, s ssh.Signer, line []byte, to protocol.Address) []byte {
+// Sign signs an envelope's line with key, as the stock tools do.
+func Sign(t testing.TB, key *mldsa.PrivateKey, line []byte) []byte {
 	t.Helper()
-	sig, err := protocol.Sign(s, line, protocol.MessageNamespace(to))
+	sig, err := protocol.Sign(key, line)
 	if err != nil {
 		t.Fatal(err)
 	}

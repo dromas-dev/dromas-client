@@ -96,7 +96,7 @@ func (b *Mailbox) resolve(ctx context.Context, peer protocol.Address, l *lookups
 	if err != nil {
 		return nil, err
 	}
-	p, by, err := protocol.VerifyPrekey(id, ir.Prekey, ir.PrekeySignature, b.now())
+	p, by, err := protocol.VerifyPrekey(id, ir.Prekey, ir.PrekeySignature, ir.Certificate, ir.CertificateSignature, b.now())
 	if errors.Is(err, protocol.ErrCertificateNotBegun) {
 		return nil, refuse("%s's prekey: %v, by this machine's clock: a certificate starts an hour before it is made, so check the clock", peer, err)
 	}
@@ -158,12 +158,6 @@ func (b *Mailbox) resolve(ctx context.Context, peer protocol.Address, l *lookups
 	}
 	if typeErr {
 		return floor(&RefusedError{Code: RefusedPrekeyType, Reason: fmt.Sprintf("%s's prekey is an age recipient of a type this client cannot encrypt to, so nothing is sent", peer)})
-	}
-	// Whether the peer can verify this mailbox is the one thing here that
-	// nothing signs: the server says what the peer declared. A server that
-	// misstates it can only stop a message, as it can without it.
-	if !protocol.AcceptsSender(ir.SenderKeyTypes, b.id.Type()) {
-		return floor(refuse("%s's client does not verify identities of this mailbox's key type, %s, so it would refuse this mailbox's messages: nothing is sent", peer, b.id.Type()))
 	}
 	// The pin, the order and the statement accepted, in one value, written
 	// together (#68).

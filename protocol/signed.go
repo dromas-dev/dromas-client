@@ -2,44 +2,43 @@ package protocol
 
 import (
 	"bytes"
+	"crypto/mldsa"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"time"
-
-	"golang.org/x/crypto/ssh"
 )
 
 // What is encrypted to a recipient's prekey is three parts, one after the
 // other (PROTOCOL.md §9.2):
 //
 //	the envelope, one line of JSON ending in a line feed
-//	the signature over that line, as "ssh-keygen -Y sign" writes it
+//	the signature over that line, raw: SignatureSize bytes
 //	padding, to the end
 //
-// It is git's layout for a signed tag: the signed bytes as they are, then the
-// signature block. Nothing is encoded a second time, and what the layout adds
-// is the same number of bytes whatever the message's size.
+// Nothing is encoded a second time, nothing is searched for, and what the
+// layout adds is the same number of bytes whatever the message's size.
 //
-// Three rules for a reader come from what went wrong in verifiers of that
-// layout elsewhere. The signature is checked over the first line exactly as
-// decrypted, and the envelope's members are read from those same bytes, never
-// from anything rebuilt. Each part has one place and nothing is searched for:
-// line 1 is the envelope, line 2 begins the signature, the block ends at the
-// first END line, and what follows is never read. And there is one signature,
-// checked against one identity, the one the envelope carries.
+// Three rules for a reader. The signature is checked over the first line
+// exactly as decrypted, and the envelope's members are read from those same
+// bytes, never from anything rebuilt. Each part has one place: line 1 ends at
+// the first line feed, the signature is the bytes after it, as many as the
+// signer's key type's signatures, which the reader learns from line 1, and
+// what follows is never read. And there is one signature, checked against one
+// signer, the one the envelope names: its identity, or the certificate it
+// carries.
 
 // padFiller is one byte of padding.
 const padFiller = '.'
 
-// SignEnvelope returns the envelope's line and the signature over it for its
-// recipient, by signer: the identity, or a working key under its certificate
-// (Certificate.Signer). The namespace names the recipient, so the signature
-// holds for that mailbox only.
-func SignEnvelope(e *Envelope, signer ssh.Signer) (line, signature []byte, err error) {
+// SignEnvelope returns the envelope's line and the signature over it by key:
+// the identity's, where the envelope carries no certificate, or the working
+// key of the certificate it carries.
+func SignEnvelope(e *Envelope, key *mldsa.PrivateKey) (line, signature []byte, err error) {
 	if line, err = e.Line(); err != nil {
 		return nil, nil, err
 	}
-	if signature, err = Sign(signer, line, MessageNamespace(e.To)); err != nil {
+	if signature, err = Sign(key, line); err != nil {
 		return nil, nil, err
 	}
 	return line, signature, nil
@@ -57,34 +56,12 @@ func Plaintext(line, signature []byte, t KeyType) (plaintext []byte, sealed int)
 	return append(plaintext, bytes.Repeat([]byte{padFiller}, filler)...), sealed
 }
 
-// splitPlaintext returns the envelope's line, its line feed included, and the
-// signature block. The line is everything up to the first line feed. The
-// block starts at once after it, with the BEGIN line, and ends with the first
-// END line, which a line feed must follow: anything else there, and the
-// message is no message. Whatever follows is padding and is not looked at.
-func splitPlaintext(p []byte) (line, signature []byte, ok bool) {
-	i := bytes.IndexByte(p, '\n')
-	if i < 0 {
-		return nil, nil, false
-	}
-	line, rest := p[:i+1], p[i+1:]
-	if !bytes.HasPrefix(rest, []byte(armorBegin)) {
-		return nil, nil, false
-	}
-	end := []byte("\n" + armorEnd)
-	j := bytes.Index(rest, end) + len(end)
-	if j < len(end) || j >= len(rest) || rest[j] != '\n' {
-		return nil, nil, false
-	}
-	return line, rest[:j+1], true
-}
-
 // Signed is a message that passed OpenSigned.
 type Signed struct {
 	Envelope *Envelope
 	// Line is the envelope exactly as it was signed: the sender's bytes.
 	Line []byte
-	// Signature is the signature block exactly as it arrived.
+	// Signature is the signature exactly as it arrived.
 	Signature []byte
 	// Sender is the identity the envelope carries, whose address is From.
 	Sender *Identity
@@ -94,28 +71,31 @@ type Signed struct {
 	Signer *Signer
 }
 
-// OpenSigned checks what a recipient decrypted, in this order, and returns
-// the message only if every check passes. A failure is an *EnvelopeError with
-// one of the Refused codes.
+// OpenSigned checks what a recipient decrypted, in the order of PROTOCOL.md
+// §12.3 checks 2 to 6, and returns the message only if every check passes. A
+// failure is an *EnvelopeError with one of the Refused codes.
 //
-//  1. It is an envelope line and then a signature block.
+//  1. It has a line feed, which ends line 1, the envelope.
 //  2. The line is UTF-8 JSON, one object with no key twice.
-//  3. It carries an identity document: the exact format, a key that passes
-//     the key checks.
-//  4. Its from is that document's hash. A well-formed document of a key type
-//     this client does not verify is refused here, after its hash: with its
-//     own code, since nothing is wrong with it.
-//  5. The signature over the line, as decrypted, verifies in this mailbox's
-//     message namespace, by that identity or a working key it certified,
-//     under a certificate valid at now. Whether the sender revoked that
-//     certificate is the reader's to ask, at check 7 (PROTOCOL.md §12.3).
-//  6. The envelope, in OpenEnvelope's order: a body and every member of its
+//  3. It carries an identity document in its exact format, and its from is
+//     that document's hash; a well-formed document of a key type this client
+//     does not verify is refused after its hash, with its own code. It
+//     carries a certificate and the identity's signature over it, each a
+//     base64 string, or neither; a certificate's line 6 is the base64 of a
+//     working key's SubjectPublicKeyInfo, of a type this client verifies. A
+//     whole signature of the signer's type follows the line.
+//  4. The signature over the line, as decrypted, verifies by that identity,
+//     or under that certificate, valid at now. Whether the sender revoked
+//     that certificate is the reader's to ask, at check 7 (PROTOCOL.md
+//     §12.3).
+//  5. The envelope, in OpenEnvelope's order: a body and every member of its
 //     type, version 1, to is this mailbox, a msg_id, and a sent_at no older than
 //     TTL and no more than MaxSkew ahead.
 //
-// The identity document is read from the envelope before the signature is
-// checked. That is sound: the document proves itself, since its hash is the
-// address, and the signature must then verify under it.
+// The identity document and the certificate are read from the envelope before
+// the signature is checked. That is sound: the document proves itself, since
+// its hash is the address, the certificate proves itself under it, and the
+// signature must then verify under them.
 func OpenSigned(plaintext []byte, me Address, now time.Time) (*Signed, error) {
 	signed, _, err := Examine(plaintext, me, now)
 	return signed, err
@@ -151,38 +131,53 @@ type Findings struct {
 // whether or not it passes: Findings, never nil.
 func Examine(plaintext []byte, me Address, now time.Time) (*Signed, *Findings, error) {
 	f := &Findings{At: now}
-	line, signature, ok := splitPlaintext(plaintext)
-	if !ok {
-		return nil, f, &EnvelopeError{RefusedMalformedMessage, "what was decrypted is not an envelope line and then a signature block"}
+	i := bytes.IndexByte(plaintext, '\n')
+	if i < 0 {
+		return nil, f, &EnvelopeError{RefusedMalformedMessage, "what was decrypted has no line feed to end the envelope's line"}
 	}
-	doc, from, err := envelopeSender(line)
+	line, rest := plaintext[:i+1], plaintext[i+1:]
+	s, err := envelopeSender(line)
 	if err != nil {
 		return nil, f, err
 	}
-	if len(doc) == 0 {
+	if len(s.doc) == 0 {
 		return nil, f, &EnvelopeError{RefusedInvalidIdentity, "the envelope carries no identity document"}
 	}
-	a := AddressOf(doc)
+	a := AddressOf(s.doc)
 	f.Identity = &a
-	id, err := ParseIdentity(doc)
+	id, err := ParseIdentity(s.doc)
 	notTheSenders := &EnvelopeError{RefusedSenderMismatch, "the envelope's from is not the address of the identity it carries"}
 	switch {
 	case errors.Is(err, ErrIdentityType):
-		if from != a.String() {
+		if s.from != a.String() {
 			return nil, f, notTheSenders
 		}
 		return nil, f, &EnvelopeError{RefusedKeyType, "the sender's identity is of a key type this client does not verify"}
 	case err != nil:
-		return nil, f, &EnvelopeError{RefusedInvalidIdentity, "the envelope's identity document breaks its format or its key checks"}
-	case from != id.Address().String():
+		return nil, f, &EnvelopeError{RefusedInvalidIdentity, "the envelope's identity document breaks its format"}
+	case s.from != id.Address().String():
 		return nil, f, notTheSenders
 	}
-	signer, err := VerifySigned(id, line, signature, MessageNamespace(me), now)
+	if len(s.cert) > 0 {
+		_, err := CertificateKey(s.cert)
+		switch {
+		case errors.Is(err, ErrIdentityType):
+			return nil, f, &EnvelopeError{RefusedKeyType, "the sender's working key is of a key type this client does not verify"}
+		case err != nil:
+			return nil, f, &EnvelopeError{RefusedInvalidSignature, "the envelope's certificate does not name a working key on its line 6"}
+		}
+	}
+	// One key type, ML-DSA-87, whose signatures are SignatureSize bytes.
+	if len(rest) < SignatureSize {
+		return nil, f, &EnvelopeError{RefusedMalformedMessage, "what was decrypted ends before the signature after the envelope's line does"}
+	}
+	signature := rest[:SignatureSize]
+	signer, err := VerifySigned(id, line, signature, s.cert, s.certSig, now)
 	switch {
 	case err == nil:
 		f.signed(signer, line)
 	case errors.Is(err, ErrCertificateTime):
-		f.whoMade(id, line, signature, MessageNamespace(me))
+		f.whoMade(id, line, signature, s.cert, s.certSig)
 	}
 	switch {
 	case errors.Is(err, ErrCertificateTime):
@@ -193,24 +188,24 @@ func Examine(plaintext []byte, me Address, now time.Time) (*Signed, *Findings, e
 	case errors.Is(err, ErrCertificate):
 		return nil, f, &EnvelopeError{RefusedInvalidSignature, "it is not signed under a certificate of the sender's identity"}
 	case err != nil:
-		return nil, f, &EnvelopeError{RefusedInvalidSignature, "the signature does not verify for its sender and this mailbox"}
+		return nil, f, &EnvelopeError{RefusedInvalidSignature, "the signature does not verify for its sender"}
 	}
 	env, err := OpenEnvelope(line, id.Address(), me, now)
 	if err != nil {
 		return nil, f, err
 	}
-	return &Signed{Envelope: env, Line: line, Signature: signature, Sender: id, Signer: signer}, f, nil
+	return &Signed{Envelope: env, Line: line, Signature: bytes.Clone(signature), Sender: id, Signer: signer}, f, nil
 }
 
 // whoMade is for a signature refused for its certificate's time: it is
 // verified again at that certificate's own start, so a certificate that is
 // not valid now still says whether id made the message.
-func (f *Findings) whoMade(id *Identity, line, signature []byte, namespace string) {
-	began, err := CertificateBegan(signature)
+func (f *Findings) whoMade(id *Identity, line, signature, cert, certSig []byte) {
+	began, err := CertificateBegan(cert)
 	if err != nil {
 		return
 	}
-	if signer, err := VerifySigned(id, line, signature, namespace, began); err == nil {
+	if signer, err := VerifySigned(id, line, signature, cert, certSig, began); err == nil {
 		f.signed(signer, line)
 	}
 }
@@ -238,35 +233,76 @@ func (f *Findings) signed(signer *Signer, line []byte) {
 	}
 }
 
-// envelopeSender reads the two members of an envelope's line that say who
-// sent it, before anything is verified: from, as the exact string it holds,
-// and the identity document. The document travels as canonical standard
-// base64, the one encoding of its bytes, so no two readers decode it two ways.
-func envelopeSender(line []byte) (doc []byte, from string, err error) {
+// sender is what an envelope's line says of who signed it, read before
+// anything is verified: from, as the exact string it holds, the identity
+// document, and the certificate and the identity's signature over it, where it
+// carries them.
+type sender struct {
+	from               string
+	doc, cert, certSig []byte
+}
+
+// envelopeSender reads the members of an envelope's line that say who signed
+// it, before anything is verified (sender). Each byte member travels as
+// canonical standard base64, the one encoding of its bytes, so no two readers
+// decode it two ways. A certificate and its signature travel together, each a
+// string of base64, or neither does (PROTOCOL.md §12.3 check 4).
+func envelopeSender(line []byte) (*sender, error) {
 	if !utf8Valid(line) {
-		return nil, "", invalidEnvelope("the envelope is not UTF-8")
+		return nil, invalidEnvelope("the envelope is not UTF-8")
 	}
 	fields, err := objectFields(line)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
+	s := &sender{}
 	if raw, ok := fields["from"]; ok {
-		if err := unmarshalString(raw, &from); err != nil {
-			return nil, "", invalidEnvelope("the envelope is malformed: its from is not what that field holds")
+		if err := unmarshalString(raw, &s.from); err != nil {
+			return nil, invalidEnvelope("the envelope is malformed: its from is not what that field holds")
 		}
 	}
-	raw, ok := fields["identity"]
-	if !ok {
-		return nil, from, nil
+	if raw, ok := fields["identity"]; ok {
+		if s.doc, ok = base64Member(raw); !ok {
+			return nil, &EnvelopeError{RefusedInvalidIdentity, "the envelope's identity is not base64 of an identity document"}
+		}
 	}
-	notDoc := &EnvelopeError{RefusedInvalidIdentity, "the envelope's identity is not base64 of an identity document"}
+	notCert := &EnvelopeError{RefusedInvalidSignature, "the envelope's certificate and certificate_signature are not both base64, or are not both there"}
+	rawCert, hasCert := fields["certificate"]
+	rawSig, hasSig := fields["certificate_signature"]
+	if hasCert && string(rawCert) == "null" {
+		hasCert = false
+	}
+	if hasSig && string(rawSig) == "null" {
+		hasSig = false
+	}
+	if hasCert != hasSig {
+		return nil, notCert
+	}
+	if hasCert {
+		var ok1, ok2 bool
+		s.cert, ok1 = base64Member(rawCert)
+		s.certSig, ok2 = base64Member(rawSig)
+		if !ok1 || !ok2 {
+			return nil, notCert
+		}
+	}
+	return s, nil
+}
+
+// base64Member reads a member that is a JSON string of standard base64 in
+// its one encoding, of at least one byte. JSON null is the member left out:
+// no bytes, and true.
+func base64Member(raw json.RawMessage) ([]byte, bool) {
+	if string(raw) == "null" {
+		return nil, true
+	}
 	var b64 string
 	if err := unmarshalString(raw, &b64); err != nil {
-		return nil, "", notDoc
+		return nil, false
 	}
-	doc, err = base64.StdEncoding.Strict().DecodeString(b64)
-	if err != nil || len(doc) == 0 || base64.StdEncoding.EncodeToString(doc) != b64 {
-		return nil, "", notDoc
+	b, err := base64.StdEncoding.Strict().DecodeString(b64)
+	if err != nil || len(b) == 0 || base64.StdEncoding.EncodeToString(b) != b64 {
+		return nil, false
 	}
-	return doc, from, nil
+	return b, true
 }

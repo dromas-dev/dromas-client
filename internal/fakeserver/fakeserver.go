@@ -22,7 +22,6 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -32,7 +31,6 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -75,10 +73,10 @@ type mailbox struct {
 	signature []byte
 	prekey    *protocol.Prekey
 	signer    *protocol.Signer // the current statement's signer: passes are taken by it only
-	key       []byte           // that signer's key's wire bytes: the identity's key, or the certificate
+	cert      []byte           // that signer's certificate's statement, as sent, where it is one
+	certSig   []byte           // the identity's signature over cert, as sent
 	keep      time.Time        // the latest it is kept until (PROTOCOL.md §13): raised, never lowered
 	account   string           // the account it is in, or ""
-	senders   []string         // what it declared with its current prekey, as a server keeps it (protocol.Declaration)
 	revocations
 	acl      *protocol.ACL // its sender ACL; nil: none, which admits everyone
 	messages map[string]*message
@@ -347,6 +345,16 @@ func (s *Server) Prekey(a protocol.Address) (statement, signature []byte) {
 	return b.statement, b.signature
 }
 
+// CurrentCertificate returns the certificate of a mailbox's current prekey
+// statement and the identity's signature over it, as served: none where the
+// identity signed the statement.
+func (s *Server) CurrentCertificate(a protocol.Address) (statement, signature []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b := s.mailboxes[a]
+	return b.cert, b.certSig
+}
+
 // Inject stores a message in a mailbox under id, as only the operator can: no
 // check at all.
 func (s *Server) Inject(to protocol.Address, id string, ciphertext []byte) {
@@ -404,21 +412,22 @@ func pathAddr(w http.ResponseWriter, r *http.Request) (protocol.Address, bool) {
 	return a, true
 }
 
-// verifyPrekey checks a statement against the mailbox's identity, and returns
-// its signer, or the code its refusal is answered with, as dromas-server
-// answers it (PROTOCOL.md §11.7, step 6): invalid_validity_period where the refusal is
-// for a time (a certificate that has not begun or has ended, at this clock,
-// or a statement that has ended or ends too far ahead), and invalid_key where it
-// is not. A certificate that runs longer than the server's maximum is
-// certificate_lifetime_too_long, unless it is current's, the certificate of the
+// verifyPrekey checks a statement against the mailbox's identity, with the
+// certificate the call brings beside it, and returns its signer, or the code
+// its refusal is answered with, as dromas-server answers it (PROTOCOL.md
+// §11.7, step 6): invalid_validity_period where the refusal is for a time (a
+// certificate that has not begun or has ended, at this clock, or a statement
+// that has ended or ends too far ahead), and invalid_key where it is not. A
+// certificate that runs longer than the server's maximum is
+// certificate_lifetime_too_long, unless it is current, the certificate of the
 // mailbox's current statement: the maximum binds a certificate when it is
 // first taken.
-func (s *Server) verifyPrekey(identity, statement, signature []byte, current []byte) (*protocol.Prekey, *protocol.Signer, protocol.Code, error) {
+func (s *Server) verifyPrekey(identity, statement, signature, cert, certSig []byte, current *protocol.Signer) (*protocol.Prekey, *protocol.Signer, protocol.Code, error) {
 	id, err := protocol.ParseIdentity(identity)
 	if err != nil {
 		return nil, nil, protocol.CodeInvalidKey, err
 	}
-	p, by, err := protocol.VerifyPrekey(id, statement, signature, s.now())
+	p, by, err := protocol.VerifyPrekey(id, statement, signature, cert, certSig, s.now())
 	switch {
 	case errors.Is(err, protocol.ErrCertificateTime):
 		return nil, nil, protocol.CodeInvalidValidityPeriod, err
@@ -428,7 +437,7 @@ func (s *Server) verifyPrekey(identity, statement, signature []byte, current []b
 	if err := p.CheckLifetime(s.now()); err != nil {
 		return nil, nil, protocol.CodeInvalidValidityPeriod, err
 	}
-	if c := by.Certificate(); c != nil && !bytes.Equal(c.Marshal(), current) {
+	if c := by.Certificate(); c != nil && (current == nil || !sameSigner(by, current)) {
 		s.mu.Lock()
 		most := s.policy.MaxCertificateLifetime
 		s.mu.Unlock()
@@ -449,17 +458,14 @@ func refuseStatement(w http.ResponseWriter, c protocol.Code, err error, most uin
 	})
 }
 
-// keyOf is the wire bytes of the key a signer of the identity signs with:
-// the identity's key, or the certificate.
-func keyOf(identity []byte, by *protocol.Signer) []byte {
-	if c := by.Certificate(); c != nil {
-		return c.Marshal()
+// sameSigner reports whether two signers are one: both the identity, or the
+// same certificate, whose statements are the same bytes (PROTOCOL.md §7).
+func sameSigner(a, b *protocol.Signer) bool {
+	ca, cb := a.Certificate(), b.Certificate()
+	if ca == nil || cb == nil {
+		return ca == nil && cb == nil
 	}
-	id, err := protocol.ParseIdentity(identity)
-	if err != nil {
-		return nil
-	}
-	return id.PublicKey().Marshal()
+	return ca.Same(cb)
 }
 
 // revokedSigner holds a statement's signer to the revocation of the
@@ -478,11 +484,11 @@ func revokedSigner(w http.ResponseWriter, listed *protocol.RevokedCertificates, 
 // pass checks a call's pass: it is the pass of the mailbox whose identity
 // document is given, made for this server as the caller named it, and signed
 // by the identity, which is always taken, or under exactly the certificate
-// of under, the signer the call takes a pass by (PROTOCOL.md §8). It writes
-// the refusal and reports false if not: a certificate at or below the
-// revocation of the address's certificates listed is certificate_revoked,
-// and any other certificate_superseded, naming the certificate under where
-// it is one.
+// of under, the signer the call takes a pass by, as its rank names
+// (PROTOCOL.md §8). It writes the refusal and reports false if not: a
+// certificate at or below the revocation of the address's certificates
+// listed is certificate_revoked, and a rank that is neither 0 nor under's
+// certificate_superseded, naming the certificate under where it is one.
 func (s *Server) pass(w http.ResponseWriter, r *http.Request, identity []byte, under *protocol.Signer, listed *protocol.RevokedCertificates) bool {
 	p, err := protocol.ParsePass(r.Header.Get("Authorization"))
 	if err != nil {
@@ -499,27 +505,27 @@ func (s *Server) pass(w http.ResponseWriter, r *http.Request, identity []byte, u
 		problem(w, protocol.CodePassExpired, "the pass runs out too far ahead")
 		return false
 	}
-	by, err := p.Verify(id, protocol.ServerName(r.Host), s.now())
+	by, err := p.Verify(id, under.Certificate(), protocol.ServerName(r.Host), s.now())
 	switch {
 	case errors.Is(err, protocol.ErrPassExpired), errors.Is(err, protocol.ErrCertificateTime):
 		problem(w, protocol.CodePassExpired, "the pass has run out, or its certificate is not valid now")
 		return false
+	case errors.Is(err, protocol.ErrCertificate):
+		problem(w, protocol.CodeCertificateSuperseded, "the pass is not by the signer this call takes a pass by", func(p *protocol.Problem) {
+			if c := under.Certificate(); c != nil {
+				n := c.Serial()
+				p.CertificateSerial = &n
+			}
+		})
+		return false
 	case err != nil:
 		problem(w, protocol.CodeInvalidPass, "not this mailbox's pass for this server")
 		return false
-	case by.Identity(), bytes.Equal(keyOf(identity, by), keyOf(identity, under)) && protocol.Admits(listed, by) == nil:
-		return true
 	case protocol.Admits(listed, by) != nil:
 		problem(w, protocol.CodeCertificateRevoked, "the pass is under a certificate this address's identity revoked")
 		return false
 	}
-	problem(w, protocol.CodeCertificateSuperseded, "the pass is not by the signer this call takes a pass by", func(p *protocol.Problem) {
-		if c := under.Certificate(); c != nil {
-			n := c.Serial()
-			p.CertificateSerial = &n
-		}
-	})
-	return false
+	return true
 }
 
 // kept raises the date b is kept until (PROTOCOL.md §13) to its prekey's
@@ -546,13 +552,17 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	var current []byte
+	var current *protocol.Signer
 	if b := s.mailboxes[a]; b != nil {
-		current = b.key
+		current = b.signer
 	}
 	most := s.policy.MaxCertificateLifetime
 	s.mu.Unlock()
-	p, by, refusal, err := s.verifyPrekey(req.Identity, req.Prekey, req.PrekeySignature, current)
+	if len(req.Certificate) == 0 != (len(req.CertificateSignature) == 0) {
+		problem(w, protocol.CodeInvalidRequest, "a certificate comes with its signature", func(p *protocol.Problem) { p.Member = "certificate" })
+		return
+	}
+	p, by, refusal, err := s.verifyPrekey(req.Identity, req.Prekey, req.PrekeySignature, req.Certificate, req.CertificateSignature, current)
 	if err != nil {
 		refuseStatement(w, refusal, err, most)
 		return
@@ -564,7 +574,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 			revoked(w, b.identity, &b.revocations, "this mailbox is revoked")
 			return
 		}
-		if bytes.Equal(b.statement, req.Prekey) && bytes.Equal(b.signature, req.PrekeySignature) {
+		if bytes.Equal(b.identity, req.Identity) && bytes.Equal(b.statement, req.Prekey) && bytes.Equal(b.cert, req.Certificate) {
 			if !b.current() { // nothing by a revoked signer is taken, an identical retry included
 				problem(w, protocol.CodeCertificateRevoked, "the statement's signer is one this mailbox's identity revoked")
 				return
@@ -597,8 +607,8 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	delete(s.held, a)
-	b := &mailbox{identity: req.Identity, statement: req.Prekey, signature: req.PrekeySignature, prekey: p, signer: by, key: keyOf(req.Identity, by),
-		senders: protocol.Declaration(req.SenderKeyTypes), revocations: kept, messages: map[string]*message{}}
+	b := &mailbox{identity: req.Identity, statement: req.Prekey, signature: req.PrekeySignature, prekey: p, signer: by,
+		cert: req.Certificate, certSig: req.CertificateSignature, revocations: kept, messages: map[string]*message{}}
 	b.kept()
 	s.mailboxes[a] = b
 	WriteJSON(w, http.StatusCreated, struct{}{})
@@ -629,7 +639,7 @@ func (s *Server) getMailbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, _ := json.Marshal(protocol.MailboxResponse{
-		Identity: b.identity, Prekey: b.statement, PrekeySignature: b.signature, SenderKeyTypes: b.senders,
+		Identity: b.identity, Prekey: b.statement, PrekeySignature: b.signature, Certificate: b.cert, CertificateSignature: b.certSig,
 		RevokedCertificates: b.certList, RevokedCertificatesSignature: b.certListSig,
 	})
 	// A weak tag of the JSON, and 304 to an If-None-Match that names it
@@ -743,23 +753,14 @@ func (s *Server) getRevocations(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, &protocol.Revocations{Identity: identity, Revocation: kept.revoked, RevokedCertificates: kept.certList, RevokedCertificatesSignature: kept.certListSig})
 }
 
-// certificatePass reports whether r carries a pass signed by a key under a
-// certificate, read from its signature before the pass is judged: the state
-// a call answers first (PROTOCOL.md §11.4 rule 1) refuses a certificate's
-// pass while the mailbox's current certificate is revoked, and lets the
-// identity's through to be judged, which it always takes (§8).
+// certificatePass reports whether r carries a pass whose rank names a
+// certificate, read before the pass is judged: the state a call answers
+// first (PROTOCOL.md §11.4 rule 1) refuses a certificate's pass while the
+// mailbox's current certificate is revoked, and lets the identity's through
+// to be judged, which it always takes (§8).
 func certificatePass(r *http.Request) bool {
 	p, err := protocol.ParsePass(r.Header.Get("Authorization"))
-	if err != nil {
-		return false
-	}
-	_, sig, _ := strings.Cut(p.Authorization(), `signature="`)
-	armored, err := base64.StdEncoding.DecodeString(strings.TrimSuffix(sig, `"`))
-	if err != nil {
-		return false
-	}
-	_, err = protocol.CertificateBegan(armored)
-	return err == nil
+	return err == nil && p.Rank != 0
 }
 
 // current reports whether the mailbox's current signer is one its identity
@@ -788,10 +789,14 @@ func (s *Server) newPrekey(w http.ResponseWriter, r *http.Request) {
 		problem(w, protocol.CodeMailboxNotFound, "no mailbox has this address")
 		return
 	}
+	if len(req.Certificate) == 0 != (len(req.CertificateSignature) == 0) {
+		problem(w, protocol.CodeInvalidRequest, "a certificate comes with its signature", func(p *protocol.Problem) { p.Member = "certificate" })
+		return
+	}
 	s.mu.Lock()
-	identity, current := b.identity, b.key
+	identity, current := b.identity, b.signer
 	s.mu.Unlock()
-	p, by, refusal, err := s.verifyPrekey(identity, req.Prekey, req.PrekeySignature, current)
+	p, by, refusal, err := s.verifyPrekey(identity, req.Prekey, req.PrekeySignature, req.Certificate, req.CertificateSignature, current)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.mailboxes[a] != b {
@@ -814,7 +819,7 @@ func (s *Server) newPrekey(w http.ResponseWriter, r *http.Request) {
 	if !s.pass(w, r, b.identity, by, b.listed) {
 		return
 	}
-	b.statement, b.signature, b.prekey, b.signer, b.key, b.senders = req.Prekey, req.PrekeySignature, p, by, keyOf(b.identity, by), protocol.Declaration(req.SenderKeyTypes)
+	b.statement, b.signature, b.prekey, b.signer, b.cert, b.certSig = req.Prekey, req.PrekeySignature, p, by, req.Certificate, req.CertificateSignature
 	b.kept()
 	WriteJSON(w, http.StatusOK, struct{}{})
 }
@@ -825,7 +830,7 @@ func (s *Server) newPrekey(w http.ResponseWriter, r *http.Request) {
 // and reports true if not.
 func order(w http.ResponseWriter, b *mailbox, p *protocol.Prekey, by *protocol.Signer) bool {
 	switch {
-	case by.Rank() < b.signer.Rank(), by.Rank() == b.signer.Rank() && !bytes.Equal(keyOf(b.identity, by), b.key):
+	case by.Rank() < b.signer.Rank(), by.Rank() == b.signer.Rank() && !sameSigner(by, b.signer):
 		problem(w, protocol.CodeCertificateSuperseded, "the signer is older than the mailbox's current one", func(pr *protocol.Problem) {
 			if c := b.signer.Certificate(); c != nil {
 				n := c.Serial()

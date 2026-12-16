@@ -39,7 +39,6 @@ type globals struct {
 	config, profile                                        string
 	baseDir, mailDir, identityFile, rotatingKeysDir, inbox string
 	server, caFile, prekeyLifetime, certLifetime           string
-	agent, askpass, addKeysToAgent                         string
 	noPrompt, unsafeInbox, unsafeState                     bool
 	// noPromptSet, unsafeInboxSet and unsafeStateSet are whether --no-prompt,
 	// --unsafe-inbox-permissions and --unsafe-state-permissions were on the
@@ -60,12 +59,9 @@ func (g *globals) add(c *cobra.Command) {
 	f.StringVar(&g.caFile, "ca-file", "", "trust only the certificates in this PEM `file` for the server's TLS certificate, in place of the system's CAs: $DROMAS_CA_FILE")
 	f.StringVar(&g.prekeyLifetime, "prekey-lifetime", "", "how long each new prekey is valid: a `time`, as dromas prekey lifetime --help describes")
 	f.StringVar(&g.certLifetime, "certificate-lifetime", "", "how long each certificate this mailbox makes is valid (valid before minus valid after): a `time` above 7d1h and at most 45d1h, as in 30d: $DROMAS_CERTIFICATE_LIFETIME, or the longest the server accepts")
-	f.StringVar(&g.agent, "agent", "", "the `socket` of the ssh-agent that holds the identity's key, read as ssh_config's IdentityAgent (a path, $VAR, SSH_AUTH_SOCK or none): $DROMAS_AGENT, or "+agentDefaultWords)
-	f.StringVar(&g.askpass, "askpass", "", "a `program` that prints the identity key's passphrase, as ssh's SSH_ASKPASS: $DROMAS_ASKPASS")
-	f.BoolVar(&g.noPrompt, "no-prompt", false, "never ask for the identity key's passphrase at a terminal: $DROMAS_NO_PROMPT")
+	f.BoolVar(&g.noPrompt, "no-prompt", false, "never ask at a terminal for the passphrase of an identity key file that age -p wrapped: $DROMAS_NO_PROMPT")
 	f.BoolVar(&g.unsafeInbox, "unsafe-inbox-permissions", false, "run on the mailbox even when others can write to its directories, its outbox entries or the messages inbox-dir and held/ keep, or another user owns one, although anyone who can write there can add a file the mailbox takes as its owner's, such as a message it signs and sends or one that reads as delivered: $DROMAS_UNSAFE_INBOX_PERMISSIONS")
 	f.BoolVar(&g.unsafeState, "unsafe-state-permissions", false, "open state, gate and partial even when others can access them, and the lists even when others can write to them, or another user owns one; never a private key: $DROMAS_UNSAFE_STATE_PERMISSIONS")
-	f.StringVar(&g.addKeysToAgent, "add-keys-to-agent", "", "after a passphrase unlocks the identity's key, add the key to the agent: no, yes, or the `time` the agent keeps it, as ssh_config's AddKeysToAgent: $DROMAS_ADD_KEYS_TO_AGENT")
 }
 
 // fileConfig is what a config file may say. A key it does not name is an error.
@@ -79,10 +75,7 @@ type fileConfig struct {
 	CAFile          string `toml:"ca-file"`
 	PrekeyLifetime  string `toml:"prekey-lifetime"`
 	CertLifetime    string `toml:"certificate-lifetime"`
-	Agent           string `toml:"agent"`
-	Askpass         string `toml:"askpass"`
 	NoPrompt        *bool  `toml:"no-prompt"`
-	AddKeysToAgent  string `toml:"add-keys-to-agent"`
 	UnsafeInbox     *bool  `toml:"unsafe-inbox-permissions"`
 	UnsafeState     *bool  `toml:"unsafe-state-permissions"`
 	Policy          struct {
@@ -117,16 +110,12 @@ type config struct {
 	rootCAs       *x509.CertPool
 	lifetime      time.Duration
 	certLifetime  time.Duration
-	// agent is the identity's agent's socket, or empty; askpass the program
-	// that prints its key's passphrase; noPrompt that no terminal is asked;
-	// addKeys and agentLife ssh_config's AddKeysToAgent.
-	agent, askpass string
-	noPrompt       bool
-	addKeys        bool
+	// noPrompt is that no terminal is asked for a wrapped identity key's
+	// passphrase.
+	noPrompt bool
 	// unsafeInbox and unsafeState are client.Options' UnsafeInboxPermissions and
 	// UnsafeStatePermissions.
 	unsafeInbox, unsafeState bool
-	agentLife                time.Duration
 	policy                   client.Policy
 	// exec is [recv] exec: the program a recv that waits runs for each message,
 	// then its arguments, where the command line gives no --exec.
@@ -530,7 +519,7 @@ func (cfg *config) resolve(g *globals, fc *fileConfig, rel string, noMailbox boo
 		cfg.values[s.key] = setting{strconv.FormatBool(v), from}
 	}
 
-	if err := cfg.resolveIdentityKey(g, fc, rel); err != nil {
+	if err := cfg.resolveIdentityKey(g, fc); err != nil {
 		return err
 	}
 

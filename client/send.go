@@ -414,9 +414,6 @@ func (b *Mailbox) post(ctx context.Context, to protocol.Address, stem string, as
 			if werr := b.waitAfter(stem, err); werr != nil {
 				return nil, errors.Join(err, werr)
 			}
-			if errors.Is(err, ErrNoUserPresence) {
-				return nil, fmt.Errorf("%w (kept in the outbox, which no flush posts while the identity's key signs so)", err)
-			}
 			return nil, fmt.Errorf("%w (kept in the outbox: retry with dromas outbox flush)", err)
 		}
 		return nil, b.undelivered(stem, err)
@@ -682,6 +679,12 @@ func (b *Mailbox) seal(ctx context.Context, to protocol.Address, stem string, l 
 	// §15.7).
 	wrote := env.SentAt
 	env.SentAt = b.now().UTC().Truncate(time.Second)
+	// The envelope names its signer (PROTOCOL.md §5.2): the certificate it is
+	// signed under, inside the signed line, or none for the identity.
+	env.Certificate, env.CertificateSignature = nil, nil
+	if cert != nil {
+		env.Certificate, env.CertificateSignature = cert.Statement(), cert.Signature()
+	}
 	if env.SentAt.After(wrote.Add(protocol.TTL)) {
 		return nil, refuse("it was written more than %d days ago, and an outbox posts a message no longer than that", protocol.TTL/(24*time.Hour))
 	}
@@ -693,7 +696,7 @@ func (b *Mailbox) seal(ctx context.Context, to protocol.Address, stem string, l 
 	if err != nil {
 		return nil, err
 	}
-	sig, err := by.Message(line, to)
+	sig, err := by.Message(line)
 	if err != nil {
 		return nil, err
 	}

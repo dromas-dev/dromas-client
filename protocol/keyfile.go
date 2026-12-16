@@ -15,18 +15,18 @@ import (
 // It is the file crypto/x509 writes and the one OpenSSL writes with
 // "openssl genpkey -algorithm ML-DSA-87 -provparam ml-dsa.output_formats=seed-only".
 // Only the seed is kept, so the public key is derived from it again at every
-// load, and a key is held to the document it signs for (MLDSAIdentity.CheckKey).
+// load, and a key is held to the document it signs for (Identity.CheckKey).
 
 // keyBlock is the PEM type of a private key file (RFC 7468 §10).
 const keyBlock = "PRIVATE KEY"
 
-// errKeyFile is every key file ParseMLDSAKey refuses, with the command that
+// errKeyFile is every key file ParseKey refuses, with the command that
 // writes one it takes.
 var errKeyFile = errors.New(`a key file is an ML-DSA-87 key as its seed alone, the PKCS #8 PEM file "openssl genpkey -algorithm ML-DSA-87 -provparam ml-dsa.output_formats=seed-only" writes (OpenSSL's default form, the seed with the expanded key, is not read: "openssl pkey -provparam ml-dsa.output_formats=seed-only" writes it again as the seed alone)`)
 
-// MarshalMLDSAKey writes key as a private key file: the seed-only PKCS #8 of
+// MarshalKey writes key as a private key file: the seed-only PKCS #8 of
 // the key, in PEM.
-func MarshalMLDSAKey(key *mldsa.PrivateKey) ([]byte, error) {
+func MarshalKey(key *mldsa.PrivateKey) ([]byte, error) {
 	if key.PublicKey().Parameters() != mldsa.MLDSA87() {
 		return nil, errNotMLDSA87
 	}
@@ -37,11 +37,11 @@ func MarshalMLDSAKey(key *mldsa.PrivateKey) ([]byte, error) {
 	return pem.EncodeToMemory(&pem.Block{Type: keyBlock, Bytes: der}), nil
 }
 
-// ParseMLDSAKey reads a private key file: one PEM "PRIVATE KEY" block with no
+// ParseKey reads a private key file: one PEM "PRIVATE KEY" block with no
 // headers and nothing after it, holding the seed-only PKCS #8 of an ML-DSA-87
-// key in its one encoding, the bytes MarshalMLDSAKey writes for that key. The
+// key in its one encoding, the bytes MarshalKey writes for that key. The
 // key's public key is derived from the seed.
-func ParseMLDSAKey(file []byte) (*mldsa.PrivateKey, error) {
+func ParseKey(file []byte) (*mldsa.PrivateKey, error) {
 	block, rest := pem.Decode(file)
 	if block == nil || block.Type != keyBlock || len(block.Headers) != 0 || len(rest) != 0 {
 		return nil, fmt.Errorf("%w: the file is not one PEM %q block", errKeyFile, keyBlock)
@@ -58,4 +58,28 @@ func ParseMLDSAKey(file []byte) (*mldsa.PrivateKey, error) {
 		return nil, fmt.Errorf("%w: the PKCS #8 is not in its one encoding", errKeyFile)
 	}
 	return key, nil
+}
+
+// publicBlock is the PEM type of a public key file (RFC 7468 §13).
+const publicBlock = "PUBLIC KEY"
+
+// MarshalPublicKey writes pub as a public key file: its SubjectPublicKeyInfo
+// in PEM, as "openssl pkey -pubout" writes one.
+func MarshalPublicKey(pub *mldsa.PublicKey) ([]byte, error) {
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: publicBlock, Bytes: der}), nil
+}
+
+// ParsePublicKey reads a public key file: one PEM "PUBLIC KEY" block with no
+// headers and nothing after it, the SubjectPublicKeyInfo of an ML-DSA-87 key
+// in its one encoding (PROTOCOL.md §4.1).
+func ParsePublicKey(file []byte) (*mldsa.PublicKey, error) {
+	block, rest := pem.Decode(file)
+	if block == nil || block.Type != publicBlock || len(block.Headers) != 0 || len(rest) != 0 {
+		return nil, fmt.Errorf("a public key file is one PEM %q block, as openssl pkey -pubout writes it", publicBlock)
+	}
+	return parsePublicKey(block.Bytes)
 }

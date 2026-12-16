@@ -12,7 +12,7 @@ import (
 
 // An ML-DSA-87 key file the client writes (writeKey) is its owner's alone,
 // mode 0600 where a file has a mode, judged a private file (checkPrivateFile),
-// and holds the key as protocol.MarshalMLDSAKey writes it, which reads back as
+// and holds the key as protocol.MarshalKey writes it, which reads back as
 // the same key.
 func TestAnMLDSAKeyFileIsItsOwnersAlone(t *testing.T) {
 	t.Parallel()
@@ -20,7 +20,7 @@ func TestAnMLDSAKeyFileIsItsOwnersAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, err := protocol.MarshalMLDSAKey(key)
+	file, err := protocol.MarshalKey(key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestAnMLDSAKeyFileIsItsOwnersAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := protocol.ParseMLDSAKey(b)
+	again, err := protocol.ParseKey(b)
 	if err != nil {
 		t.Fatal(err)
 	}

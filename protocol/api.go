@@ -55,45 +55,43 @@ func (b *Bytes) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// RegisterRequest is the body of PUT /v1/<address>: the identity document, and
-// the first prekey statement with the signature over it of a working key the
-// identity certified. The call carries a pass under that certificate.
+// RegisterRequest is the body of PUT /v1/<address>: the identity document,
+// the first prekey statement with its signer's signature over it, and, where
+// that signer is a working key, its certificate and the identity's signature
+// over it (PROTOCOL.md §5.2, §11.7). The call carries a pass by that signer
+// or by the identity.
 type RegisterRequest struct {
-	Identity        Bytes `json:"identity"`
-	Prekey          Bytes `json:"prekey"`
-	PrekeySignature Bytes `json:"prekey_signature"`
-	// SenderKeyTypes declares the optional identity key types the mailbox's
-	// client verifies (OptionalTypes): with every type of PROTOCOL.md §4.1, the
-	// senders the mailbox takes messages from (AcceptsSender). It is not
-	// signed, and it stands until the mailbox's next prekey replaces it.
-	SenderKeyTypes []string `json:"sender_key_types,omitempty"`
+	Identity             Bytes `json:"identity"`
+	Prekey               Bytes `json:"prekey"`
+	PrekeySignature      Bytes `json:"prekey_signature"`
+	Certificate          Bytes `json:"certificate,omitempty"`
+	CertificateSignature Bytes `json:"certificate_signature,omitempty"`
 }
 
 // PrekeyRequest is the body of PUT /v1/<address>/prekey: a new prekey
-// statement, signed by a working key the identity certified. The call carries
-// a pass under that certificate, which is how a mailbox moves to a new one.
+// statement with its signer's signature, and that signer's certificate where
+// it is a working key (PROTOCOL.md §11.9). The call carries a pass by that
+// signer or by the identity, which is how a mailbox moves to a new
+// certificate.
 type PrekeyRequest struct {
-	Prekey          Bytes `json:"prekey"`
-	PrekeySignature Bytes `json:"prekey_signature"`
-	// SenderKeyTypes is the declaration that comes with this prekey, in
-	// place of the one before: none, if it is left out.
-	SenderKeyTypes []string `json:"sender_key_types,omitempty"`
+	Prekey               Bytes `json:"prekey"`
+	PrekeySignature      Bytes `json:"prekey_signature"`
+	Certificate          Bytes `json:"certificate,omitempty"`
+	CertificateSignature Bytes `json:"certificate_signature,omitempty"`
 }
 
 // MailboxResponse is GET /v1/<address>, the one read of a mailbox: everything a
 // sender needs before it posts (PROTOCOL.md §11.8). None of it is trusted
-// until checked: the document against the address, the signature's
-// certificate against the document, the statement against the certificate,
-// and the revocation of certificates against the identity. A revoked
-// address is answered 410 mailbox_revoked with its record instead (Problem.Record).
+// until checked: the document against the address, the certificate against the
+// document, the statement against its signer, and the revocation of
+// certificates against the identity. A revoked address is answered 410
+// mailbox_revoked with its record instead (Problem.Record).
 type MailboxResponse struct {
-	Identity        Bytes `json:"identity"`
-	Prekey          Bytes `json:"prekey"`
-	PrekeySignature Bytes `json:"prekey_signature"`
-	// SenderKeyTypes is what the mailbox declared with that prekey, on the
-	// server's word: nothing signs it. A server that misstates it can only
-	// stop a message, which it can do without it.
-	SenderKeyTypes []string `json:"sender_key_types,omitempty"`
+	Identity             Bytes `json:"identity"`
+	Prekey               Bytes `json:"prekey"`
+	PrekeySignature      Bytes `json:"prekey_signature"`
+	Certificate          Bytes `json:"certificate,omitempty"`
+	CertificateSignature Bytes `json:"certificate_signature,omitempty"`
 	// RevokedCertificates and RevokedCertificatesSignature are the
 	// identity's revocation of its certificates that the server holds, as a
 	// record carries them (Revocations).

@@ -2,18 +2,13 @@ package protocol
 
 import (
 	"bytes"
+	"crypto/mldsa"
 	"errors"
 	"strconv"
-
-	"golang.org/x/crypto/ssh"
 )
 
 // RevokedCertsTag is line 1 of a revocation of certificates.
 const RevokedCertsTag = "dromas-revoke-certs-v1"
-
-// RevokedCertsNamespace is the namespace of mailbox a's revocation of its
-// certificates.
-func RevokedCertsNamespace(a Address) string { return RevokedCertsTag + ":" + a.String() }
 
 // ErrRevokedCertificates is a revocation of certificates that is malformed,
 // is another address's, or is not signed by that address's identity itself.
@@ -80,13 +75,13 @@ func parseSerial(s []byte) (uint64, bool) {
 
 // SignRevokedCertificates signs a revocation of certificates with the
 // identity key of its address.
-func SignRevokedCertificates(identity ssh.Signer, r *RevokedCertificates) ([]byte, error) {
-	return Sign(identity, r.Statement(), RevokedCertsNamespace(r.Address))
+func SignRevokedCertificates(identity *mldsa.PrivateKey, r *RevokedCertificates) ([]byte, error) {
+	return Sign(identity, r.Statement())
 }
 
 // VerifyRevokedCertificates checks a revocation of address a's certificates:
 // document must hash to a and be an identity document, signature must be
-// that identity's own over statement, in RevokedCertsNamespace(a), and
+// that identity's own over statement, and
 // statement must be a revocation of certificates, in its exact form, that
 // names a. As with a revocation of the address, a working key's signature is
 // refused: a certificate cannot revoke another, or itself.
@@ -104,7 +99,7 @@ func VerifyRevokedCertificates(a Address, document, statement, signature []byte)
 	if err != nil {
 		return nil, ErrRevokedCertificates
 	}
-	if Verify(id, statement, signature, RevokedCertsNamespace(a)) != nil {
+	if Verify(id.PublicKey(), statement, signature) != nil {
 		return nil, ErrRevokedCertificates
 	}
 	r, err := ParseRevokedCertificates(statement)

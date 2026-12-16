@@ -34,7 +34,7 @@ func TestOnlySignSigns(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join("..", "..", "..")
 	signing := map[string][]string{
-		"protocol": {"Sign", "NewCertificate", "SignRevocation", "SignRevokedCertificates", "NewPass", "SignEnvelope", "SignMLDSA"},
+		"protocol": {"Sign", "NewCertificate", "SignRevocation", "SignRevokedCertificates", "NewPass", "SignEnvelope", "Sign"},
 		"sshsig":   {"Sign"},
 	}
 	methods := []string{"Sign", "SignWithAlgorithm", "SignCert", "SignDeterministic"}

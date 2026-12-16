@@ -195,7 +195,7 @@ func (b *Mailbox) sendRenewal(ctx context.Context, r renewal, n uint64) (time.Ti
 	if err := b.update(func(s store) error { return s.del(bucketMailbox, "acl") }); err != nil {
 		return time.Time{}, err
 	}
-	reg := protocol.RegisterRequest{Identity: b.id.Document(), Prekey: r.req.Prekey, PrekeySignature: r.req.PrekeySignature, SenderKeyTypes: r.req.SenderKeyTypes}
+	reg := protocol.RegisterRequest{Identity: b.id.Document(), Prekey: r.req.Prekey, PrekeySignature: r.req.PrekeySignature, Certificate: r.req.Certificate, CertificateSignature: r.req.CertificateSignature}
 	return b.publish(ctx, b.mailboxPath(""), reg, n)
 }
 
@@ -448,9 +448,9 @@ func (b *Mailbox) makeRenewal(ctx context.Context, st *ownRead, next uint64, p *
 	if rec == nil {
 		return nil, out, fmt.Errorf("the mailbox's state file keeps no statement of prekey %d", next)
 	}
-	// The declaration is what this client verifies beyond PROTOCOL.md §4.1's
-	// types, which every mailbox takes (§7).
-	req.SenderKeyTypes, req.Prekey, req.PrekeySignature = protocol.OptionalTypes(), rec.Statement, rec.Signature
+	// The certificate travels beside a statement it signed (PROTOCOL.md §5.2).
+	req.Prekey, req.PrekeySignature = rec.Statement, rec.Signature
+	req.Certificate, req.CertificateSignature = rec.Certificate, rec.CertificateSignature
 	return p, out, nil
 }
 
@@ -472,7 +472,7 @@ func (b *Mailbox) signedPrekey(serial uint64, certify bool) (p *protocol.Prekey,
 	if err != nil || rec == nil {
 		return nil, false, err
 	}
-	p, by, err := protocol.VerifyPrekey(b.id, rec.Statement, rec.Signature, b.now())
+	p, by, err := protocol.VerifyPrekey(b.id, rec.Statement, rec.Signature, rec.Certificate, rec.CertificateSignature, b.now())
 	if err != nil || p.Serial != serial || p.Expired(b.now()) {
 		return nil, true, nil //nolint:nilerr // a statement that does not verify is one this mailbox will not send
 	}

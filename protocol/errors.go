@@ -39,11 +39,10 @@ const (
 	CodeCertificateRevoked    Code = "certificate_revoked"    // a certificate the mailbox's identity revoked: which calls, PROTOCOL.md §8 and §11.4
 
 	// 403
-	CodeSenderNotRegistered      Code = "sender_not_registered"       // YOUR mailbox is not registered here, or was forgotten
-	CodeSenderRevoked            Code = "sender_revoked"              // YOUR mailbox is revoked
-	CodeSenderNotAllowed         Code = "sender_not_allowed"          // not on the mailbox's allow list, or on its block list
-	CodeUnsupportedSenderKeyType Code = "unsupported_sender_key_type" // the mailbox's client does not verify identities of YOUR mailbox's key type
-	CodeInvalidAdoptKey          Code = "invalid_adopt_key"           // an adopt key that is spent, expired, revoked or not this server's
+	CodeSenderNotRegistered Code = "sender_not_registered" // YOUR mailbox is not registered here, or was forgotten
+	CodeSenderRevoked       Code = "sender_revoked"        // YOUR mailbox is revoked
+	CodeSenderNotAllowed    Code = "sender_not_allowed"    // not on the mailbox's allow list, or on its block list
+	CodeInvalidAdoptKey     Code = "invalid_adopt_key"     // an adopt key that is spent, expired, revoked or not this server's
 
 	// 404
 	CodeMailboxNotFound    Code = "mailbox_not_found"    // never registered, or forgotten
@@ -100,7 +99,6 @@ var codes = map[Code]struct {
 	CodeSenderNotRegistered:        {http.StatusForbidden, "Sender not registered"},
 	CodeSenderRevoked:              {http.StatusForbidden, "Sender revoked"},
 	CodeSenderNotAllowed:           {http.StatusForbidden, "Sender not allowed"},
-	CodeUnsupportedSenderKeyType:   {http.StatusForbidden, "Unsupported sender key type"},
 	CodeInvalidAdoptKey:            {http.StatusForbidden, "Invalid adopt key"},
 	CodeMailboxNotFound:            {http.StatusNotFound, "Mailbox not found"},
 	CodeMessageNotFound:            {http.StatusNotFound, "Message not found"},
@@ -189,11 +187,6 @@ type Problem struct {
 	// Through is the revocation serial of the revocation of certificates
 	// held: the serial it runs through (serial_too_low).
 	Through *uint64 `json:"revocation_serial,omitempty"`
-	// KeyTypes are the identity key types a server registers
-	// (unsupported_key_type), and KeyType the one a mailbox's client does not
-	// verify (unsupported_sender_key_type).
-	KeyTypes []string `json:"key_types,omitempty"`
-	KeyType  string   `json:"key_type,omitempty"`
 	// Member is the request member or query parameter that is missing,
 	// unknown, given twice or not of its form (invalid_request): Stripe's
 	// param.
