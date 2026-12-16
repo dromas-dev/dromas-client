@@ -158,7 +158,7 @@ Where this document uses a term below as a defined term, the term has the sense 
 - **Lookup**, **look up:** `GET /v1/<A>` (Section 11.8). A mailbox **looks itself up** at its own address.
 - **Served:** as given by a server in the answer to a lookup (Section 11.8).
 - **Renewal**, **renew:** publishing a new prekey statement, either by `PUT /v1/<A>/prekey` (Section 11.9) or, when the server has forgotten the mailbox, as a registration (Section 12.4).
-- **Identical retry:** a registration or a renewal whose prekey statement and signature are byte for byte the ones that the server keeps as current. In a registration, the identity document is also byte for byte the one that the server keeps (Sections 11.7, step 5; 11.9).
+- **Identical retry:** a registration or a renewal whose prekey statement and signature, and certificate and certificate signature where it carries them, are byte for byte the ones that the server keeps as current. In a registration, the identity document is also byte for byte the one that the server keeps (Sections 11.7, step 5; 11.9).
 - **Send:** `POST /v1/<B>/messages` (Section 11.10). A send's **receipt** is the send's `201` answer, or the `200` answer of the send's dedupe (Section 11.10, step 6).
 - **List**, **poll:** `GET /v1/<B>/messages`, which answers the oldest page of a mailbox's messages (Section 11.11).
 - **Long poll:** a list whose answer the server delays (Section 11.11).
@@ -441,6 +441,7 @@ A verifier MUST check every row of this table:
     So a certificate serial is always above the address's revocation serial.
   - A verifier MUST NOT read a certificate serial as a time, or bound a certificate serial by the verifier's clock. Of two certificate serials, the higher one ranks higher.
   - Two certificates of one identity can share a certificate serial. A verifier that meets both accepts either one, and keeps only their shared certificate serial.
+- **Two certificates are the same certificate when their statements are the same bytes,** whatever their signatures (Section 3.2).
 
 ## 8. The pass
 
@@ -765,8 +766,8 @@ This table gives each code's meaning, and how a client acts on the code:
 | 400 | `invalid_request` | a request body that is not a JSON text Section 3.3 accepts; a member or query parameter, named in `param`, that is missing, unknown, repeated, or has a value the call does not accept, including a byte member that is not base64 in base64's one encoding (Section 2.2); a send's body whose age header does not parse (Section 11.10, step 4) |
 | 400 | `invalid_address` | a first path segment under `/v1/` that begins with an ASCII letter and `_`, and is not an `address` (Sections 4.2, 11.2) |
 | 400 | `identity_mismatch` | an identity document that does not hash to the address, or that does not have the form Section 4.1 gives |
-| 400 | `unsupported_key_type` | an identity key type that this protocol does not define, or that this server does not register; `key_types` lists the types the server registers |
-| 400 | `invalid_key` | an identity key that fails its type's key checks; a prekey statement or certificate that is malformed or badly signed |
+| 400 | `unsupported_key_type` | an identity document of a key type that this protocol does not define, or that this server does not register (Section 4.1) |
+| 400 | `invalid_key` | a prekey statement or certificate that is malformed or badly signed, or a prekey statement whose rank its certificate does not match (Section 5.2) |
 | 400 | `invalid_validity_period` | at the server's clock, a certificate that has not yet begun or has ended, or a prekey statement that has ended or ends more than 8 days and an hour ahead. The cause is nearly always the client's clock |
 | 400 | `certificate_lifetime_too_long` | a certificate that runs longer than the server's maximum (Section 11.7, step 6); `max_certificate_lifetime_seconds` gives the maximum |
 | 400 | `invalid_recipients` | a send's age file that does not have exactly one native stanza of the current prekey's type, or that has anything beside that stanza and the grease stanzas that the server ignores (Section 11.10, step 7) |
@@ -775,7 +776,6 @@ This table gives each code's meaning, and how a client acts on the code:
 | 403 | `sender_not_registered` | the mailbox that a send's pass names is not registered |
 | 403 | `sender_revoked` | the sending mailbox is revoked |
 | 403 | `sender_not_allowed` | the recipient's ACL does not admit the sender (Section 11.14). The refusal is final for the message |
-| 403 | `unsupported_sender_key_type` | the recipient's client does not verify the sender's identity key type (Section 7); `key_type` names that type |
 | 403 | `invalid_adopt_key` | an adopt key that this server did not make, or that is spent, expired or revoked (Section 11.16) |
 | 404 | `mailbox_not_found` | the mailbox was never registered, or is forgotten |
 | 404 | `message_not_found` | the message is gone: acked or expired |
@@ -811,7 +811,7 @@ A server chooses which refusal it answers first, except where this specification
 
    | Call | Answers before any pass |
    |---|---|
-   | A call with a mailbox's own pass, other than a registration (Section 11.7) | `404 mailbox_not_found` for an unknown mailbox; `410 mailbox_revoked` for a revoked mailbox; `401 certificate_revoked` where the call accepts a pass by the current certificate, the identity has revoked that certificate, and the pass does not name the identity's key |
+   | A call with a mailbox's own pass, other than a registration (Section 11.7) | `404 mailbox_not_found` for an unknown mailbox; `410 mailbox_revoked` for a revoked mailbox; `401 certificate_revoked` where the call accepts a pass by the current certificate, the identity has revoked that certificate, and the pass's rank is not 0 |
    | A send, about its sender | `403 sender_not_registered`, `403 sender_revoked`, `401 certificate_revoked` |
    | A lookup | `404 mailbox_not_found`, or `410 mailbox_revoked` with the address's revocation record |
    | Looking up revocations | `404 revocation_not_found`, or `200` with the revocation record |
@@ -909,22 +909,14 @@ This table gives the answer to each call in each state, for a call that the call
 
 ### 11.7. Register
 
-A registration, `PUT /v1/<A>`, carries `identity`, `prekey` and `prekey_signature` (the exact bytes of each, in base64). The registration also carries `sender_key_types` if the mailbox declares any. The registration carries a pass by the signer of that prekey statement. The mailbox is in use at once.
+A registration, `PUT /v1/<A>`, carries `identity`, `prekey` and `prekey_signature` (the exact bytes of each, in base64). Where the prekey statement's rank is not 0, the registration also carries the prekey statement's certificate in `certificate` and `certificate_signature` (Section 5.2). The registration carries a pass by the signer of that prekey statement. The mailbox is in use at once.
 
 The server checks:
 
 1. The address in the path is an `address` (Section 4.2) → otherwise `invalid_address`.
-2. The body has exactly those members → otherwise `invalid_request`, naming the member.
-3. `identity` hashes to the address and has the form of an identity document (Section 4.1) → otherwise `identity_mismatch`.
-4. **The key's type and the key:**
-
-   | Check | Otherwise |
-   |---|---|
-   | the type is one this protocol defines | `unsupported_key_type` |
-   | the key is in its one encoding | `identity_mismatch` |
-   | the key meets its type's key checks | `invalid_key` |
-
-   A server registers `ssh-ed25519` and any other defined types that its operator chooses. The server answers every other type `unsupported_key_type`, with the list of types the server registers.
+2. The body has `identity`, `prekey` and `prekey_signature`, both or neither of `certificate` and `certificate_signature`, and no other member → otherwise `invalid_request`, naming the member.
+3. `identity` hashes to the address and has the form `identity-document` (Section 4.1) → otherwise `identity_mismatch`.
+4. **The key's type.** The bytes after the tag line are `mldsa87-spki` → otherwise `unsupported_key_type` where they are `other-spki`, and `identity_mismatch` where they are neither (Section 4.1).
 5. **A registration never changes a registered mailbox.** When the server keeps the mailbox, the server answers the registration from the server's record of the mailbox, once steps 1 to 4 are met. The table below gives the answer. This answer comes ahead of every other refusal of this call. This answer also comes ahead of every count except the budgets that bound any call (Section 11.5).
 
    | The server holds | The request | Answer |
@@ -937,10 +929,10 @@ The server checks:
 6. **The prekey statement and its signer.** Each of these is true:
    - the prekey statement has the form of Section 6;
    - line 2 is the address;
-   - line 3 is the rank of the signer;
+   - line 3 is the rank of the signer: `0` with no certificate in the body, or the certificate serial of the certificate in the body (Section 5.2);
    - line 5 is a valid age recipient of the prekey type, whose X25519 half is not of small order;
    - the signer is that identity, or a certificate of that identity that meets every rule of Section 7;
-   - the namespace is `dromas-prekey-v1:<A>`;
+   - the signature verifies under the signer's key (Section 5.4);
    - the prekey statement's `not_after` is after now and at most 8 days and an hour after now.
 
    Otherwise the server answers `invalid_key`, or `invalid_validity_period` where the check that fails is the certificate's time or the prekey statement's `not_after`.
@@ -950,13 +942,13 @@ The server checks:
    - a certificate that the identity revoked, according to the revocations the server keeps for the address (Section 5.1) → `401 certificate_revoked`.
 7. **The pass.** The pass (Section 8) is this mailbox's, is for this server, has not ended, and is by the identity or by the signer of step 6 → otherwise a `401` (Section 15.5).
 8. **A new mailbox.** The server stores the new mailbox as `active` → `201 {}`. If another request has registered the mailbox meanwhile, the server answers this registration as step 5 does.
-9. **The server keeps the prekey statement's signer as the current signer.** That signer is the identity, or a certificate. For a certificate, the server keeps the certificate serial as well. Section 8 gives which passes the server then accepts, and Section 11.9 gives which later prekey statements the server accepts.
+9. **The server keeps the prekey statement's signer as the current signer.** That signer is the identity, or a certificate. For a certificate, the server keeps the certificate and its signature as the call carried them. Section 8 gives which passes the server then accepts, and Section 11.9 gives which later prekey statements the server accepts.
 
 ### 11.8. Look up a mailbox
 
 A lookup, `GET /v1/<A>`, accepts no pass (Section 8). The lookup answers with the information a sender needs before posting, and with the information a mailbox checks about itself (Sections 12.4, 12.5).
 
-- **An active mailbox.** The server answers `200` with `identity`, `prekey` and `prekey_signature`. The answer also carries `sender_key_types` if the mailbox declared any. If the server keeps a revocation of the mailbox's certificates, the answer also carries `revoked_certificates` with `revoked_certificates_signature`.
+- **An active mailbox.** The server answers `200` with `identity`, `prekey` and `prekey_signature`. Where the current signer is a certificate, the answer also carries `certificate` and `certificate_signature` as the server keeps them (Section 5.2). If the server keeps a revocation of the mailbox's certificates, the answer also carries `revoked_certificates` with `revoked_certificates_signature`.
 - **An unknown address.** The server answers `404 mailbox_not_found`, whatever certificates the address's identity has revoked. Looking up revocations serves those revocations (Section 11.15).
 - **A revoked address.** The server answers `410 mailbox_revoked`, with the revocation record in `record`.
 - **A lookup is public.** A client sends no pass on a lookup. The server counts a lookup as Section 11.5 says.
@@ -964,7 +956,7 @@ A lookup, `GET /v1/<A>`, accepts no pass (Section 8). The lookup answers with th
 
 ### 11.9. Renew the prekey
 
-A renewal, `PUT /v1/<A>/prekey`, carries `prekey` and `prekey_signature`, and `sender_key_types` if the mailbox declares any. The renewal carries a pass by the signer of that prekey statement or by the identity.
+A renewal, `PUT /v1/<A>/prekey`, carries `prekey` and `prekey_signature`, and `certificate` and `certificate_signature` where the prekey statement's rank is not 0 (Section 5.2). The renewal carries a pass by the signer of that prekey statement or by the identity.
 
 The server accepts a renewal because the renewal's prekey statement is later than the current statement, and is signed by the identity or by a working key that the identity certified. The renewal needs no pass by the current signer. So a mailbox that lost its working key comes back by renewing under a new certificate. A mailbox also moves to a new certificate, its first included, by renewing.
 
@@ -979,7 +971,6 @@ The server accepts a renewal because the renewal's prekey statement is later tha
 
 - **On success:**
   - The new prekey becomes the current prekey, and the new prekey statement's signer becomes the current signer. So the server no longer accepts a pass by a certificate that the renewal replaced (Section 8).
-  - The renewal's declaration (Section 7) is the mailbox's declaration from then on.
   - The server answers `200 {}`.
 - **Counting.** Section 11.5 gives how the server counts a renewal (`renewals`, `certificates`). An identical retry spends neither quota. The server answers a renewal past either quota with `429 rate_limited`, naming that quota.
 - **A forgotten mailbox.** The server answers a renewal of a mailbox it has forgotten with `404 mailbox_not_found` (Section 12.4).
@@ -988,7 +979,7 @@ The server accepts a renewal because the renewal's prekey statement is later tha
 
 A send, `POST /v1/<B>/messages?prekey_sha256=<hash>`, carries the sender's pass. The send's body is the age file's exact bytes (`Content-Type: application/vnd.age`, age's registered media type). The server answers the send `201` with `id`, `received_at` and `expires_at`, and `Location: /v1/<B>/messages/<id>`. The sender is the mailbox that the pass names.
 
-`prekey_sha256` is REQUIRED. `prekey_sha256` names the prekey statement that the age file is sealed to, as `statement-hash`: the SHA-256 of the prekey statement's bytes as the lookup of `B` served them (Section 11.8). The hash covers the prekey statement alone, never the prekey statement's signature. Another encoding of the same signature (Section 3.2) does not change the hash.
+`prekey_sha256` is REQUIRED. `prekey_sha256` names the prekey statement that the age file is sealed to, as `statement-hash`: the SHA-256 of the prekey statement's bytes as the lookup of `B` served them (Section 11.8). The hash covers the prekey statement alone, never the prekey statement's signature or certificate.
 
 ```abnf
 statement-hash = 64lowhexdig
@@ -1020,7 +1011,6 @@ The server checks the steps below. Only step 9 stores anything.
    | Failure | Answer |
    |---|---|
    | `B`'s current prekey is past its `not_after`, or the current signer is one `B`'s identity has revoked | `409 prekey_expired` |
-   | The sender's identity key is of an optional type (Section 4.1) that `B` did not declare (Section 7) | `403 unsupported_sender_key_type` |
    | `prekey_sha256` is not the hash of `B`'s current statement | `409 prekey_superseded` |
    | The age file does not have **exactly one native stanza** (`mlkem768x25519`) of the current prekey's type, or has anything beside that stanza and the grease stanzas that the server ignores | `invalid_recipients` |
 
