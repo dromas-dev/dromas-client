@@ -9,7 +9,7 @@ import (
 )
 
 // ParseIdentity takes only a document in its one form: IdentitySize
-// bytes, the first 32 of them every document's, whose address is its SHA-384,
+// bytes, the first 41 of them every document's, whose address is its SHA-384,
 // and which is its own key's document written again. A refusal is
 // ErrIdentityFormat or ErrIdentityType, never both, with no identity beside it.
 func FuzzParseIdentity(f *testing.F) {

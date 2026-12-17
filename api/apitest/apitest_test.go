@@ -43,7 +43,7 @@ func read(t *testing.T, name, value string) []string {
 		}
 		_, _ = w.Write([]byte(body))
 	}))
-	srv.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/v1/"+"d_"+strings.Repeat("ab", 32), nil))
+	srv.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/v1/"+"d_"+strings.Repeat("ab", 38)+"a", nil))
 	return r.errs
 }
 
@@ -78,7 +78,7 @@ func TestAHeaderTheDescriptionDoesNotNameFails(t *testing.T) {
 // in digits alone: JSON Schema counts 1.0 and 1e0 as integers, and both
 // clients refuse them. No JSON request a server takes holds a number.
 func TestEveryNumberIsAnIntegerInDigitsAlone(t *testing.T) {
-	addr := "/v1/" + "d_" + strings.Repeat("ab", 32)
+	addr := "/v1/" + "d_" + strings.Repeat("ab", 38) + "a"
 	list := func(count string) []string {
 		r := &reported{TB: t}
 		srv := apitest.Handler(r, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -125,7 +125,7 @@ func TestALinkPagesQueryIsIgnored(t *testing.T) {
 		srv.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
 		return r.errs
 	}
-	addr := "d_" + strings.Repeat("ab", 32)
+	addr := "d_" + strings.Repeat("ab", 38) + "a"
 	if errs := call(protocol.LinkPath+addr+"?utm_source=chat&x=1", true); len(errs) > 0 {
 		t.Errorf("the link page with a query: %q", errs)
 	}
@@ -184,10 +184,10 @@ func TestAFirstSegmentThatNamesNoAddressIsARouteTheDescriptionLacks(t *testing.T
 		{"/v1/nope", true},
 		{"/v1/nope/messages", true},
 		{"/v1/x", true},
-		{"/v1/9_" + strings.Repeat("a", 64), true},
+		{"/v1/9_" + strings.Repeat("a", 77), true},
 		{"/v1/__", true},
 		{"/v1/d_short", false},
-		{"/v1/x_" + strings.Repeat("a", 64), false},
+		{"/v1/x_" + strings.Repeat("a", 77), false},
 	} {
 		r := &reported{TB: t}
 		h := apitest.Handler(r, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -279,7 +279,7 @@ func TestAPathNotInItsCleanFormMayBeRedirectedToItsCleanForm(t *testing.T) {
 // answer of the description's, and neither Range nor If-Range is a header
 // the description refuses.
 func TestARangedFetchIsTheDescriptions(t *testing.T) {
-	path := "/v1/" + "d_" + strings.Repeat("ab", 32) + "/messages/" + strings.Repeat("cd", 32)
+	path := "/v1/" + "d_" + strings.Repeat("ab", 38) + "a" + "/messages/" + strings.Repeat("cd", 32)
 	fetch := func(status int, contentRange string, hdr ...string) []string {
 		r := &reported{TB: t}
 		h := apitest.Handler(r, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -334,7 +334,7 @@ func TestAHeadIsCheckedWithoutItsContent(t *testing.T) {
 				_, _ = w.Write([]byte(body))
 			}
 		}))
-		req := httptest.NewRequest(http.MethodHead, "/v1/"+"d_"+strings.Repeat("ab", 32), nil)
+		req := httptest.NewRequest(http.MethodHead, "/v1/"+"d_"+strings.Repeat("ab", 38)+"a", nil)
 		for i := 0; i+1 < len(hdr); i += 2 {
 			req.Header.Set(hdr[i], hdr[i+1])
 		}
@@ -356,7 +356,7 @@ func TestAHeadIsCheckedWithoutItsContent(t *testing.T) {
 // not name is taken, as PROTOCOL.md §3.3 has a server take it; the same
 // member on any other request a server takes still fails.
 func TestARecordsUnknownMemberIsNoRefusal(t *testing.T) {
-	addr := "/v1/" + "d_" + strings.Repeat("ab", 32)
+	addr := "/v1/" + "d_" + strings.Repeat("ab", 38) + "a"
 	put := func(path, body string) []string {
 		r := &reported{TB: t}
 		srv := apitest.Handler(r, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

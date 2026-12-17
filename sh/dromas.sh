@@ -27,7 +27,7 @@
 # age >= 1.3 with its age-inspect (the first with post-quantum keys, the one prekey type; Ubuntu to 26.04 and Debian 13
 # ship older, and go install filippo.io/age/cmd/...@v1.3.2 is current), curl >= 8.4.0 (the first whose --max-filesize stops a body of unknown size, which dr_one's fetch relies on),
 # jq >= 1.7.1 (1.7.0 can abort on a number a sender writes, CVE-2023-50246; Ubuntu 24.04's fixed jq prints jq-1.7),
-# iconv, find, and coreutils (sha256sum, base64, od, sync). Dates go through jq, never date -d, and base64 is never -w0.
+# iconv, find, and coreutils (sha256sum, base64, base32, od, sync). Dates go through jq, never date -d, and base64 is never -w0.
 # openssl pkeyutl reads what it signs and verifies from files, never stdin, and OpenSSL 3.5 signs no empty file: nothing the protocol signs is empty.
 
 # recipe: setup
@@ -46,8 +46,8 @@ dr_out(){ jq -cn --arg type "$1" "${@:2}" '$ARGS.named'; }      # <type> [--arg 
 dr_err(){ jq -cn --arg m "$*" '{type:"error", detail:$m}' >&2; }      # <words> → the line on stderr that says a command failed, in this script's own words
 dr_refuse(){ dr_err "REFUSED: $*"; return 1; }
 dr_hex(){ [[ $1 =~ ^[0-9a-f]{64}$ ]]; }      # a message's id: the SHA-256 of its ciphertext, 64 lowercase hex
-dr_isaddr(){ [[ $1 =~ ^d_[A-Za-z0-9_-]{64}$ ]]; }      # an address: "d_", the one form of address v1 defines, then 64 characters of unpadded base64url, each string of them the one encoding of 48 bytes (RFC 4648 §5), compared exactly
-dr_address(){ local h; h=$(openssl dgst -sha384 -binary < "$1" | base64 | tr -d '\n' | tr '+/' '-_') && [[ $h =~ ^[A-Za-z0-9_-]{64}$ ]] && printf 'd_%s' "$h"; }      # <file> → its address: "d_" and the SHA-384 of its bytes in base64url (PROTOCOL.md §4.2). 48 bytes are 64 characters with no padding to strip
+dr_isaddr(){ [[ $1 =~ ^d_[a-z2-7]{76}[acegikmoqsuwy246]$ ]]; }      # an address: "d_", the one form of address this version defines, then 77 characters of lowercase base32 (RFC 4648 §6), the last carrying 4 bits and a zero bit, so each address has one spelling, compared exactly (PROTOCOL.md §4.2)
+dr_address(){ local h; h=$(openssl dgst -sha384 -binary < "$1" | base32 | tr -d '\n=' | tr A-Z a-z) && [[ $h =~ ^[a-z2-7]{77}$ ]] && printf 'd_%s' "$h"; }      # <file> → its address: "d_" and the SHA-384 of its bytes in lowercase base32 without padding (PROTOCOL.md §4.2), by coreutils' base32, whose line breaks and padding go
 dr_b64(){ base64 < "$1" | tr -d '\n'; }
 dr_now(){ date -u +%s; }   # the one clock every check reads
 dr_time(){ # <timestamp> → its Unix time, only for exactly YYYY-MM-DDTHH:MM:SSZ naming a real time
@@ -181,7 +181,7 @@ dr_held(){ [ "${DR_HELD-}" = "$DR" ]; }      # whether this shell holds this mai
 dr_dirs(){ mkdir -p "$DR/prekeys" "$DR/peers" "$DR/inbox" "$DR/refused" "$DR/sent"; }      # the mailbox's directories, made where they are missing, as the Go client's Open makes them: by init, and by every command that writes the mailbox (dr_lock)
 dr_identity(){ # → identity.doc and address, the identity as the mailbox's other files name it: the document made again from the identity's key at every command, its public key derived from the seed, and its address, its SHA-384, each written beside and moved into place only where its bytes differ (dr_put), as the Go client's Open writes them. So a mailbox restored from its identity alone gets both, init run again rewrites nothing a command beside it reads, and a crash leaves no file empty
   local a
-  { printf 'dromas-v1\n' && openssl pkey -in "$DR/identity" -pubout -outform DER < /dev/null 2> /dev/null; } > "$DR/id.doc" || dr_refuse "openssl cannot read this mailbox's identity, $DR/identity" || return 1
+  { printf 'dromas-identity-v1\n' && openssl pkey -in "$DR/identity" -pubout -outform DER < /dev/null 2> /dev/null; } > "$DR/id.doc" || dr_refuse "openssl cannot read this mailbox's identity, $DR/identity" || return 1
   cmp -s "$DR/id.doc" "$DR/identity.doc" || { dr_idcheck "$DR/id.doc" || dr_refuse "this mailbox's identity is not an ML-DSA-87 key: $DR/identity" || return 1; dr_put "$DR/id.doc" "$DR/identity.doc" || return 1; }      # checked before it is written: the key of another type would give the mailbox a document of a type no client verifies, and its signatures of another length
   a=$(dr_address "$DR/id.doc") && rm -f "$DR/id.doc" || return 1
   printf '%s\n' "$a" | cmp -s - "$DR/address" || dr_putline "$DR/address" "$a"
@@ -226,28 +226,37 @@ dr_init(){ # [--restore] → creates this mailbox, or finishes a half-done init,
   h=$(dr_pass new) && { dr_authed "$h" PUT "/v1/$A" "$DR/register.json" > /dev/null || { dr_clock; dr_own; false; }; } && dr_keeppass && dr_putline "$DR/serial" "$n" && dr_addr
 }
 dr_addr(){ local a; dr_held || { [ -s "$DR/identity" ] && [ -s "$DR/address" ]; } || { dr_lock dr_addr; return; }; a=$(cat "$DR/address") && dr_out mailbox --arg address "$a" --arg link "$DR_SERVER_URL/to/$a"; }      # the mailbox's address and its link: what to give whoever should write to it. Read with no lock; with no mailbox, dr_lock's refusal, and a mailbox restored from its identity alone has its files made under the lock first (dr_identity), as the Go client's Open makes them
-dr_dest(){ # <link or address> → the address, "d_" and 64 characters of base64url, or taken from a link to this mailbox's server, $DR_SERVER_URL/to/<address>
-  local a=${1#"$DR_SERVER_URL/to/"}
-  dr_isaddr "$a" && { printf '%s\n' "$a"; return 0; }
-  [[ $1 != *://* || $1 = "$DR_SERVER_URL/"* ]] || { dr_refuse "a link to another server: this mailbox's server is $DR_SERVER_URL"; return 1; }
-  dr_refuse "not an address or a link to one: $1"
+dr_dest(){ # <link or address> → the address a person gave, lowercased first (PROTOCOL.md §4.2), or read so from a link to this mailbox's server, <server>/to/<address>: its scheme and server name compared as the Go client compares them, either in any case and a default port written or not, its last path segment percent-decoded where that gives an unreserved character (RFC 3986 §2.3, §6.2.2.2), and its query and fragment not read (PROTOCOL.md §4.3)
+  local a=$1 o= x c u=${DR_SERVER_URL%%://*}
+  if [[ $1 = *://* ]]; then
+    [[ $1 =~ ^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]*)([^?#]*) ]] || { dr_refuse "not an address or a link to one: $1"; return 1; }      # RFC 3986 Appendix B's reading: scheme, authority, path, and what follows unread
+    a=${BASH_REMATCH[1],,}; x=${BASH_REMATCH[2]}; c=${BASH_REMATCH[3]}
+    [[ $x != *@* && $a = "${u,,}" && $(dr_server "$a://$x") = "$(dr_server "$DR_SERVER_URL")" && ! ( $a = https && $x =~ :0*80$ ) ]] || { dr_refuse "a link to another server: this mailbox's server is $DR_SERVER_URL"; return 1; }      # as the Go client's ownLink: no user information, and https never on port 80. An IPv6 address ends in ], so a colon there begins no port
+    [[ $c =~ ^/to/([^/]*)$ ]] || { dr_refuse "not a link to an address on this mailbox's server, $DR_SERVER_URL/to/<address>: $1"; return 1; }
+    a=${BASH_REMATCH[1]}
+    while [[ $a =~ ^([^%]*)%([0-9A-Fa-f]{2})(.*)$ ]]; do o+=${BASH_REMATCH[1]}; x=${BASH_REMATCH[2]}; a=${BASH_REMATCH[3]}; printf -v c %b "\\x$x"; [[ $c =~ ^[A-Za-z0-9._~-]$ ]] && o+=$c || o+=%$x; done; a=$o$a
+  fi
+  a=${a,,}      # LC_ALL=C: ASCII letters alone
+  [ "${#a}" -eq 79 ] || { dr_refuse "not an address: expected 79 characters, got ${#a}"; return 1; }
+  dr_isaddr "$a" || { dr_refuse "not an address: an address is \"d_\" and 77 characters of base32 (a-z, 2-7): $(printf '%.90s' "$1")"; return 1; }
+  printf '%s\n' "$a"
 }
 
 # recipe: verify a peer
 DR_MLDSA87=30820a32300b060960864801650304031303820a2100   # the 22 bytes of DER before the key in the SubjectPublicKeyInfo of every ML-DSA-87 key: id-ml-dsa-87, its parameters absent, and a BIT STRING of the 2,592-byte key (PROTOCOL.md §4.1; RFC 9881 §4)
-dr_spki(){ # <file> [bytes to skip] → 0 only for the DER SubjectPublicKeyInfo of an ML-DSA-87 key after those bytes, mldsa87-spki: those 22 bytes, then 2,592, and nothing after. FIPS 204 takes every 2,592-byte string as a key, so a key has no checks, and one key has one form. 2 for other-spki: one DER SEQUENCE of an AlgorithmIdentifier whose OID is not id-ml-dsa-87 and a BIT STRING, and nothing after, as openssl asn1parse reads it, a key of a type this script does not verify. 1 for anything else, id-ml-dsa-87 in another form among it (PROTOCOL.md §4.1)
+dr_spki(){ # <file> [bytes to skip] → 0 only for the DER SubjectPublicKeyInfo of an ML-DSA-87 key after those bytes, mldsa87-spki: those 22 bytes, then 2,592, and nothing after. FIPS 204 takes every 2,592-byte string as a key, so a key has no checks, and one key has one form. 2 for other-spki: one DER SEQUENCE of an AlgorithmIdentifier whose OID is not id-ml-dsa-87 and a BIT STRING, and nothing after, as openssl asn1parse reads it, a key of a type this script does not verify: what asn1parse does not check (a BIT STRING's unused bits) or cannot read (parameters whose contents are not DER) it may class otherwise, refused either way. 1 for anything else, id-ml-dsa-87 in another form among it (PROTOCOL.md §4.1)
   local k=${2:-0} n; n=$(($(wc -c < "$1") - k))
   [ "$(tail -c +$((k + 1)) "$1" | head -c 22 | od -An -v -tx1 | tr -d ' \n')" = "$DR_MLDSA87" ] && { [ "$n" -eq 2614 ]; return; }
-  tail -c +$((k + 1)) "$1" | openssl asn1parse -inform DER 2> /dev/null | awk -v n="$n" '{ gsub(/[:=]/, " ") } $2 != "d" || $4 != "hl" || $6 != "l" { bad = 1 }
+  tail -c +$((k + 1)) "$1" | openssl asn1parse -inform DER 2> /dev/null | awk -v n="$n" '{ gsub(/[:=]/, " ") } $2 != "d" || $4 != "hl" || $6 != "l" || $7 !~ /^[0-9]+$/ || $5 != ($7 < 128 ? 2 : $7 < 256 ? 3 : $7 < 65536 ? 4 : 5) { bad = 1 }
     NR == 1 { top = $1 == 0 && $3 == 0 && $8 == "cons" && $9 == "SEQUENCE" && $5 + $7 == n } NR > 1 && $3 == 0 { bad = 1 }
-    $3 == 1 { kids = kids " " $8 $9 } $3 == 2 && !seen++ { oid = $8 == "prim" && $9 == "OBJECT" && $10 != "ML-DSA-87" }
-    END { exit bad || !top || kids != " consSEQUENCE primBIT" || !oid }' && return 2      # one object, the whole file, whose two parts are the AlgorithmIdentifier, beginning with its OID, and the BIT STRING; asn1parse refuses bytes after it
+    $3 == 1 { kids = kids " " $8 $9 } $3 == 2 && !seen++ { oid = $8 == "prim" && $9 == "OBJECT" && $10 != "ML-DSA-87" && $10 != "BAD" } $3 == 2 { parts++ }
+    END { exit bad || !top || kids != " consSEQUENCE primBIT" || !oid || parts > 2 }' && return 2      # one object, the whole file, whose two parts are the AlgorithmIdentifier, its OID in DER then at most one element of parameters, and the BIT STRING, each length in its fewest bytes; asn1parse refuses bytes after it
   return 1
 }
-dr_idcheck(){ # <identity document> [address] → 0 only for "dromas-v1", LF, and the SubjectPublicKeyInfo of an ML-DSA-87 key, mldsa87-spki, and not a byte else (and hashing to the address, given one): 2,624 bytes, the first 32 the same in every document (PROTOCOL.md §4.1). 2 for the tag line and other-spki, a well-formed document of a key type this script does not verify: nothing is wrong with it, and nothing it signed can be checked here. 1 for anything else
-  [ "$(head -c 10 "$1" | od -An -v -tx1 | tr -d ' \n')" = 64726f6d61732d76310a ] || return 1      # dromas-v1 and LF, as bytes
+dr_idcheck(){ # <identity document> [address] → 0 only for "dromas-identity-v1", LF, and the SubjectPublicKeyInfo of an ML-DSA-87 key, mldsa87-spki, and not a byte else (and hashing to the address, given one): 2,633 bytes, the first 41 the same in every document (PROTOCOL.md §4.1). 2 for the tag line and other-spki, a well-formed document of a key type this script does not verify: nothing is wrong with it, and nothing it signed can be checked here. 1 for anything else
+  [ "$(head -c 19 "$1" | od -An -v -tx1 | tr -d ' \n')" = 64726f6d61732d6964656e746974792d76310a ] || return 1      # dromas-identity-v1 and LF, as bytes
   [ -z "${2-}" ] || [ "$(dr_address "$1")" = "$2" ] || return 1
-  dr_spki "$1" 10
+  dr_spki "$1" 19
 }
 dr_sign(){ # <file> <signature file> → this mailbox's identity's signature over the file's bytes: ML-DSA-87, hedged, with the empty context string, OpenSSL's defaults (PROTOCOL.md §3.2), moved into place only once it is whole, exactly 4,627 bytes. openssl does not check its write: a full disk would leave it short
   openssl pkeyutl -sign -rawin -inkey "$DR/identity" -in "$1" -out "$2.new" < /dev/null 2> /dev/null && [ "$(wc -c < "$2.new")" -eq 4627 ] && mv "$2.new" "$2" || { rm -f "$2.new"; return 1; }
@@ -267,15 +276,15 @@ dr_cert(){ # <certificate statement> <its signature> <identity document> <addres
   dr_certkey "$1" || return
   mapfile -t L < "$1"
   [ "${L[1]}" = "$4" ] && [[ ${L[2]} =~ ^[1-9][0-9]{0,15}$ ]] && [ "${L[2]}" -le 9007199254740991 ] && a=$(dr_time "${L[3]}") && b=$(dr_time "${L[4]}") || return 1      # the principal, the serial, valid after, valid before
-  ! tail -c +11 "$3" | cmp -s - "$DR/cert.spki" || return 1      # never the identity key: the identity's own signature would otherwise read as a certificate's, ranked at its serial
-  tail -c +11 "$3" > "$DR/key.spki" && dr_verify "$DR/key.spki" "$1" "$2" || return 1      # signed by the identity, the key after the document's tag line
+  ! tail -c +20 "$3" | cmp -s - "$DR/cert.spki" || return 1      # never the identity key: the identity's own signature would otherwise read as a certificate's, ranked at its serial
+  tail -c +20 "$3" > "$DR/key.spki" && dr_verify "$DR/key.spki" "$1" "$2" || return 1      # signed by the identity, the key after the document's tag line
   [ $((b - a)) -le 3891600 ] && echo "${L[2]} $a $b"      # forever is refused for its form, never as not begun or not ended: a time is at or before 9999-12-31T23:59:59Z (dr_time)
 }
 dr_signed(){ # <address> <identity document> <signature> <signed bytes> <certificate> <its signature> [at] → the rank of the signer, by PROTOCOL.md §5.4: 0 for the identity's own key where neither certificate file holds anything, or else the serial of that certificate (dr_cert), valid at the time given (now, without one): begun and not ended, checked last of its rules, and its working key's signature. The signature is exactly 4,627 bytes, refused before anything else is checked. 1 otherwise; 2 when all that fails is that the certificate has ended, 3 that it has not begun; 4 for a certificate of a working key of a type this script does not verify. Whether the address's revocation of certificates covers that signer is dr_certrevoked's, and whether a rank the signed object names is this one, its caller's
   local r n a b t=${7:-$(dr_now)}
   { [ -s "$5" ]; r=$?; [ -s "$6" ]; [ $? = $r ]; } || return 1      # a certificate travels with the identity's signature over it, or neither does
   [ "$(wc -c < "$3")" -eq 4627 ] || return 1      # step 1: the length of the key type's signatures, ML-DSA-87's for either signer, before the certificate is read
-  if [ ! -s "$5" ]; then tail -c +11 "$2" > "$DR/key.spki" && dr_verify "$DR/key.spki" "$4" "$3" && echo 0; return; fi      # step 2: the identity's own key, the document's after its tag line
+  if [ ! -s "$5" ]; then tail -c +20 "$2" > "$DR/key.spki" && dr_verify "$DR/key.spki" "$4" "$3" && echo 0; return; fi      # step 2: the identity's own key, the document's after its tag line
   r=$(dr_cert "$5" "$6" "$2" "$1") || return; read -r n a b <<< "$r"      # step 3
   [ "$a" -le "$t" ] || return 3; [ "$t" -lt "$b" ] || return 2
   dr_verify "$DR/cert.spki" "$4" "$3" && echo "$n"      # step 4, under the working key
@@ -369,7 +378,7 @@ dr_meet(){ local d="$DR/peers/$1"; mkdir -p "$d" && { [ -e "$d/identity.doc" ] |
 
 # recipe: revocation
 dr_revcheck(){ # <address> <identity document> <signature> → 0 only for a revocation of that address: the document hashes to it and is one this script verifies, and the signature is that identity's OWN over the fixed statement, built here from the address (PROTOCOL.md §10.1). It is verified under the identity's key alone, so a working key's signature is not taken: a working key can be stolen without the identity, and must not end the address
-  dr_idcheck "$2" "$1" && printf 'dromas-revoke-v1\n%s\n' "$1" > "$DR/revoke.stmt" && tail -c +11 "$2" > "$DR/key.spki" && dr_verify "$DR/key.spki" "$DR/revoke.stmt" "$3"
+  dr_idcheck "$2" "$1" && printf 'dromas-revoke-v1\n%s\n' "$1" > "$DR/revoke.stmt" && tail -c +20 "$2" > "$DR/key.spki" && dr_verify "$DR/key.spki" "$DR/revoke.stmt" "$3"
 }
 dr_gone(){ # <address> → 0 if this mailbox holds a revocation of it: peers/<address>/revoke.sig beside its pinned identity, or revoked.sig for this mailbox's own. It is checked again each time. 1 if none is kept. 3 if one is kept and does not verify: a fault of this mailbox, never a quiet "not revoked"
   local d="$DR/peers/$1/identity.doc" s="$DR/peers/$1/revoke.sig"
@@ -379,7 +388,7 @@ dr_gone(){ # <address> → 0 if this mailbox holds a revocation of it: peers/<ad
 }
 dr_certscheck(){ # <address> <identity document> <statement> <signature> → the serial it revokes through, only for a revocation of that address's certificates: signed by its identity's OWN key, as a revocation of the address is, so a certificate cannot revoke another, or itself, and in its one exact form, the tag, the address and a serial, each on a line ending in LF, and nothing else (PROTOCOL.md §10.2). The serial is from 1 to 2^53 - 1 with no leading zero, compared by bash, whose numbers are exact there where awk's are not
   local L
-  dr_idcheck "$2" "$1" && tail -c +11 "$2" > "$DR/key.spki" && dr_verify "$DR/key.spki" "$3" "$4" || return 1
+  dr_idcheck "$2" "$1" && tail -c +20 "$2" > "$DR/key.spki" && dr_verify "$DR/key.spki" "$3" "$4" || return 1
   mapfile -t L < "$3"
   [ "$(printf '%s\n' "${L[@]}" | sha256sum)" = "$(sha256sum < "$3")" ] || return 1      # the file against itself rebuilt from its lines: every line ends in LF, and nothing is in it that a shell variable drops (a NUL)
   [ ${#L[@]} -eq 3 ] && [ "${L[0]}" = dromas-revoke-certs-v1 ] && [ "${L[1]}" = "$1" ] && [[ ${L[2]} =~ ^[1-9][0-9]{0,15}$ ]] && [ "${L[2]}" -le 9007199254740991 ] || return 1

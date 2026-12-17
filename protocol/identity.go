@@ -4,14 +4,17 @@ import (
 	"bytes"
 	"crypto/mldsa"
 	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/asn1"
+	encoding_asn1 "encoding/asn1"
 	"errors"
 	"fmt"
+
+	"golang.org/x/crypto/cryptobyte"
+	cbasn1 "golang.org/x/crypto/cryptobyte/asn1"
 )
 
-// IdentityTag is line 1 of every v1 identity document.
-const IdentityTag = "dromas-v1"
+// IdentityTag is line 1 of every identity document: it names the document's
+// format, never the protocol's version (PROTOCOL.md §4.1).
+const IdentityTag = "dromas-identity-v1"
 
 // IdentitySize is the size of every identity document, exactly: the tag
 // line, then the SubjectPublicKeyInfo of an ML-DSA-87 key, 22 bytes of DER
@@ -19,7 +22,15 @@ const IdentityTag = "dromas-v1"
 const IdentitySize = len(IdentityTag) + 1 + 22 + mldsa.MLDSA87PublicKeySize
 
 // oidMLDSA87 is id-ml-dsa-87 (RFC 9881 §2), the algorithm of the one key type.
-var oidMLDSA87 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 19}
+var oidMLDSA87 = mustOID(2, 16, 840, 1, 101, 3, 4, 3, 19)
+
+func mustOID(arcs ...uint64) x509.OID {
+	o, err := x509.OIDFromInts(arcs)
+	if err != nil {
+		panic(err)
+	}
+	return o
+}
 
 // Every ParseIdentity error wraps one of these: the document breaks its
 // format, or it is a well-formed document of a key type this package does not
@@ -37,13 +48,6 @@ type Identity struct {
 	doc  []byte
 	key  *mldsa.PublicKey
 	addr Address
-}
-
-// spki is a SubjectPublicKeyInfo (RFC 5280 §4.1.2.7) as encoding/asn1 reads
-// one: enough to read the algorithm of a key of any type.
-type spki struct {
-	Algorithm pkix.AlgorithmIdentifier
-	PublicKey asn1.BitString
 }
 
 // ParseIdentity parses an identity document: IdentityTag and LF, then the DER
@@ -68,15 +72,15 @@ func ParseIdentity(doc []byte) (*Identity, error) {
 // parsePublicKey reads the DER SubjectPublicKeyInfo of an ML-DSA-87 key
 // (RFC 9881: id-ml-dsa-87, its parameters absent), in its one encoding, the
 // bytes crypto/x509 writes for the key it reads, and nothing after. A key has
-// no checks: FIPS 204's pkDecode takes every 2,592-byte string. A
-// SubjectPublicKeyInfo that is well-formed DER of another algorithm is
-// ErrIdentityType; anything else is ErrIdentityFormat.
+// no checks: FIPS 204's pkDecode takes every 2,592-byte string. Another
+// algorithm's SubjectPublicKeyInfo in DER (algorithmOf) is ErrIdentityType;
+// anything else is ErrIdentityFormat.
 func parsePublicKey(der []byte) (*mldsa.PublicKey, error) {
-	var info spki
-	if rest, err := asn1.Unmarshal(der, &info); err != nil || len(rest) != 0 {
+	alg, ok := algorithmOf(der)
+	if !ok {
 		return nil, fmt.Errorf("%w: it is not one DER SubjectPublicKeyInfo", ErrIdentityFormat)
 	}
-	if !info.Algorithm.Algorithm.Equal(oidMLDSA87) {
+	if !alg.Equal(oidMLDSA87) {
 		return nil, ErrIdentityType
 	}
 	pub, err := x509.ParsePKIXPublicKey(der)
@@ -88,6 +92,30 @@ func parsePublicKey(der []byte) (*mldsa.PublicKey, error) {
 		return nil, fmt.Errorf("%w: the SubjectPublicKeyInfo is not in its one encoding", ErrIdentityFormat)
 	}
 	return key, nil
+}
+
+// algorithmOf reads a SubjectPublicKeyInfo (RFC 5280 §4.1.2.7) in DER as far
+// as a reader that does not know its algorithm can, and returns that
+// algorithm's OID: one SEQUENCE of an AlgorithmIdentifier and a BIT STRING,
+// with nothing after either; the AlgorithmIdentifier an OID in DER, its arcs
+// of any size, then at most one element, the parameters, whose contents only
+// that algorithm defines and which are not read (PROTOCOL.md §4.1).
+func algorithmOf(der []byte) (x509.OID, bool) {
+	var info, algID, oid, params cryptobyte.String
+	var key encoding_asn1.BitString
+	var tag cbasn1.Tag
+	in := cryptobyte.String(der)
+	if !in.ReadASN1(&info, cbasn1.SEQUENCE) || !in.Empty() ||
+		!info.ReadASN1(&algID, cbasn1.SEQUENCE) || !info.ReadASN1BitString(&key) || !info.Empty() ||
+		!algID.ReadASN1(&oid, cbasn1.OBJECT_IDENTIFIER) ||
+		!algID.Empty() && (!algID.ReadAnyASN1Element(&params, &tag) || !algID.Empty()) {
+		return x509.OID{}, false
+	}
+	var alg x509.OID
+	if alg.UnmarshalBinary(oid) != nil {
+		return x509.OID{}, false
+	}
+	return alg, true
 }
 
 // NewIdentity builds the identity document of an ML-DSA-87 public key and

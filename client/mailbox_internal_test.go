@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -82,7 +83,8 @@ func TestHTTPSOnPort80IsRefused(t *testing.T) {
 func TestALinkIsComparedByServerName(t *testing.T) {
 	t.Parallel()
 	addr := protocol.Address{}
-	own, another, notOne := "", "a link to another server", "not an address, a link to one, or an alias"
+	own, another, notALink, notOne := "", "a link to another server", "not a link to an address", "not an address: "
+	upper := strings.ToUpper(addr.String()) // the address as a person may give it, which is folded
 	for _, c := range []struct{ base, s, want string }{
 		{"https://dromas.dev", addr.String(), own},
 		{"https://dromas.dev", "https://dromas.dev/to/" + addr.String(), own},
@@ -110,12 +112,26 @@ func TestALinkIsComparedByServerName(t *testing.T) {
 		{"https://dromas.dev", "https://dromas.dev:65536/to/" + addr.String(), another},
 		{"http://127.0.0.1:8080", "http://127.0.0.1/to/" + addr.String(), another},
 
-		{"https://dromas.dev", "https://dromas.dev/to/" + addr.String() + "?x=1", notOne},
-		{"https://dromas.dev", "https://dromas.dev/to/" + addr.String() + "#x", notOne},
-		{"https://dromas.dev", "https://dromas.dev/to/" + addr.String() + "/", notOne},
-		{"https://dromas.dev", "https://dromas.dev/" + addr.String(), notOne},
-		{"https://dromas.dev", "https://dromas.dev/to/", notOne},
-		{"https://dromas.dev", "not an address", notOne},
+		// A link's path is read as the server reads it, and its query and
+		// fragment are not read (PROTOCOL.md §4.3); what a person gives is
+		// folded (§4.2).
+		{"https://dromas.dev", "https://dromas.dev/to/" + addr.String() + "?x=1", own},
+		{"https://dromas.dev", "https://dromas.dev/to/" + addr.String() + "#x", own},
+		{"https://dromas.dev", "https://dromas.dev/to/d%5F" + addr.String()[2:], own},
+		{"https://dromas.dev", "https://dromas.dev/to/%64_" + addr.String()[2:], own},
+		{"https://dromas.dev", "https://dromas.dev/%74o/" + addr.String(), own},
+		{"https://dromas.dev", "https://dromas.dev/to/" + upper, own},
+		{"https://dromas.dev", upper, own},
+
+		{"https://dromas.dev", "https://dromas.dev/to/" + addr.String() + "/", notALink},
+		{"https://dromas.dev", "https://dromas.dev/" + addr.String(), notALink},
+		{"https://dromas.dev", "https://dromas.dev//to/" + addr.String(), notALink},
+		{"https://dromas.dev", "https://dromas.dev/to/" + addr.String() + "%2Fx", "expected 79 characters, got 81"},
+		{"https://dromas.dev", "https://dromas.dev/to/", "expected 79 characters, got 0"},
+		{"https://dromas.dev", "not an address", "expected 79 characters, got 14"},
+		{"https://dromas.dev", addr.String()[:74], "expected 79 characters, got 74"},
+		{"https://dromas.dev", addr.String()[:78] + "1", notOne},
+		{"https://dromas.dev", "e_" + addr.String()[2:], notOne},
 	} {
 		got, err := (&Mailbox{base: c.base}).Destination(c.s)
 		switch {
@@ -199,5 +215,32 @@ func TestNoKeyAgreementBeforeTheStanzasAreCounted(t *testing.T) {
 				t.Errorf("%s, %s: %v; the prekey's own Unwrap was reached %d times, want %d", kind.name, c.name, err, n, want)
 			}
 		}
+	}
+}
+
+// An address a person gives is read in either case, in an address list its
+// owner writes as on its command line, and a wrong length is said as such
+// (PROTOCOL.md §4.2).
+func TestAnAddressAPersonGivesIsFolded(t *testing.T) {
+	t.Parallel()
+	b := &Mailbox{dir: t.TempDir()}
+	a := protocol.AddressOf([]byte("a"))
+	if err := os.WriteFile(b.path("allowed"), []byte(strings.ToUpper(a.String())+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := b.addresses("allowed"); err != nil || len(got) != 1 || got[0] != a {
+		t.Errorf("an owner's list in capitals: %v, %v", got, err)
+	}
+	if err := os.WriteFile(b.path("allowed"), []byte(a.String()[:74]+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.addresses("allowed"); err == nil || !strings.Contains(err.Error(), "line 1: not an address: expected 79 characters, got 74") {
+		t.Errorf("an owner's list with an address cut short: %v", err)
+	}
+	if got, err := GivenAddress(strings.ToUpper(a.String())); err != nil || got != a {
+		t.Errorf("an address in capitals: %v, %v", got, err)
+	}
+	if _, err := protocol.ParseAddress(strings.ToUpper(a.String())); err == nil {
+		t.Error("control: the wire's parser folds")
 	}
 }

@@ -211,8 +211,8 @@ The `ok` vectors: an empty object, null members beside a revocation (a null memb
 
 Each directory holds the following:
 
-- `identity.doc`: `dromas-v1`, a line feed, and then the DER `SubjectPublicKeyInfo` of the key (RFC 9881: `id-ml-dsa-87`, with no parameters). It's 2,624 bytes, and its first 32 bytes are the same in every document.
-- `address`: `d_` and the SHA-384 of `identity.doc` in unpadded base64url.
+- `identity.doc`: `dromas-identity-v1`, a line feed, and then the DER `SubjectPublicKeyInfo` of the key (RFC 9881: `id-ml-dsa-87`, with no parameters). It's 2,633 bytes, and its first 41 bytes are the same in every document.
+- `address`: `d_` and the SHA-384 of `identity.doc` in lowercase base32, without padding.
 - `key.pem`: the key file, a PEM `PRIVATE KEY` block of the seed-only PKCS #8 (RFC 9881 §6), as `openssl genpkey -provparam ml-dsa.output_formats=seed-only` writes it. Go's `x509.MarshalPKCS8PrivateKey` writes the same bytes.
 
 **Expected result:** each document and key file is valid, each address is its document's, and each key file holds its document's key.
@@ -221,8 +221,11 @@ Each directory holds the following:
 
 Documents that a reader refuses:
 
-- `unsupported-ml-dsa-65.doc` and `unsupported-ml-dsa-44.doc` are well-formed documents of another type: the tag line and the `SubjectPublicKeyInfo` of a key of another ML-DSA parameter set. A reader refuses each with its code for a key type that it doesn't support (`unsupported_key_type`), never as malformed.
-- Each other document is malformed: `truncated` (A's document less its last byte), `trailing-byte` (with a zero byte after it), `no-tag` (the `SubjectPublicKeyInfo` alone), `wrong-tag` (`dromas-v2`), `crlf` (a carriage return before the line feed), `pem` (the key in PEM, which `openssl pkey -pubout` writes by default, instead of DER), `parameters-null` (`id-ml-dsa-87` with NULL parameters, which RFC 9881 §2 says must be absent), and `unused-bits` (the key's BIT STRING claims one unused bit). Go's `x509.ParsePKIXPublicKey` reads `unused-bits` as another key, shifted one bit, so only a reader that holds the document to its one encoding refuses it.
+- Each document whose name begins `unsupported-` is a well-formed document of another type, `other-spki` (PROTOCOL.md §4.1). A reader refuses each with its code for a key type that it doesn't support (`unsupported_key_type`), never as malformed:
+  - `unsupported-ml-dsa-65.doc` and `unsupported-ml-dsa-44.doc`: the tag line and the `SubjectPublicKeyInfo` of a key of another ML-DSA parameter set.
+  - `unsupported-parameters-not-der.doc`: ML-DSA-65's `SubjectPublicKeyInfo` with parameters, a BOOLEAN in BER (`01 01 01`). Only an algorithm defines the contents of its parameters, so a reader that doesn't know the algorithm doesn't read them.
+  - `unsupported-oid-arc-2-64.doc`: an OID whose last arc is 2^64, in ten octets. An arc may be of any size.
+- Each other document is malformed: `truncated` (A's document less its last byte), `trailing-byte` (with a zero byte after it), `no-tag` (the `SubjectPublicKeyInfo` alone), `wrong-tag` (`dromas-identity-v2`), `crlf` (a carriage return before the line feed), `pem` (the key in PEM, which `openssl pkey -pubout` writes by default, instead of DER), `parameters-null` (`id-ml-dsa-87` with NULL parameters, which RFC 9881 §2 says must be absent), `unused-bits` (the key's BIT STRING claims one unused bit), `oid-not-der` (`id-ml-dsa-87` with its arc 840 in one octet more than it needs), `element-after-the-key-of-another-type` (ML-DSA-65's `SubjectPublicKeyInfo` with a NULL after its BIT STRING), and `element-after-the-parameters-of-another-type` (ML-DSA-65's `AlgorithmIdentifier` with two NULL elements after its OID). Go's `x509.ParsePKIXPublicKey` reads `unused-bits` as another key, shifted one bit, so only a reader that holds the document to its one encoding refuses it.
 
 ### `mldsa/key/*.pem`
 
@@ -269,7 +272,7 @@ OpenSSL makes every signature here with ML-DSA-87's deterministic variant (`-pke
 - `age` decrypts `message/a-to-b.age` with B's prekey's published identity to exactly its `.plain`, and with another key not at all. The test uses the `age` on `PATH` if that `age` reads post-quantum files. Otherwise, it uses the `age` that `go.mod` names as a tool, which is the version that the client links.
 - `head` and `tail` split the plaintext into its `.line` and the 4,627 bytes of its `.sig`.
 - `openssl pkeyutl -verify -rawin` verifies each certificate under its identity's key, read from its identity document, and each statement, pass, revocation, and message under its signer's key: the identity's, or the working key on line 6 of the certificate. It refuses `revoke/bad-by-a-working-key` and `revoke/bad-flipped` under A's identity's key.
-- `openssl dgst -sha384 -binary`, and then `openssl base64 -A` with `+` and `/` changed to `-` and `_` and with `d_` before it, gives each address from its identity document.
+- `openssl dgst -sha384 -binary`, then the `base32` of GNU coreutils with its padding and line feeds removed, in lowercase and with `d_` before it, gives each address from its identity document.
 
 So each of those vectors is in the standard's format, not in this code's reading of it.
 

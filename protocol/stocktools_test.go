@@ -22,8 +22,9 @@ import (
 // split that plaintext into the line and its signature; openssl verifies each
 // signature of a statement, a pass, a revocation and a message under its
 // signer's key, read from the identity document or from line 6 of the
-// certificate, and gives each address, "d_" and the SHA-384 of its identity
-// document in base64url. Nothing from this package reads a vector here.
+// certificate, and with coreutils' base32 gives each address, "d_" and the
+// SHA-384 of its identity document in lowercase base32 without padding.
+// Nothing from this package reads a vector here.
 func TestVectorsByToolsNotOurs(t *testing.T) {
 	dir, err := filepath.Abs(vectors)
 	if err != nil {
@@ -63,18 +64,19 @@ func TestVectorsByToolsNotOurs(t *testing.T) {
 
 	t.Run("addresses", func(t *testing.T) {
 		tool(t, "openssl")
+		tool(t, "base32")
 		for _, doc := range globIn(t, dir, "*/identity.doc") {
 			mailbox := filepath.Dir(doc)
 			sum, err := run(t, file(t, mailbox+"/identity.doc"), "openssl", "dgst", "-sha384", "-binary")
 			if err != nil {
 				t.Fatal(err)
 			}
-			b64, err := run(t, sum, "openssl", "base64", "-A")
+			b32, err := run(t, sum, "base32")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := "d_" + strings.NewReplacer("+", "-", "/", "_").Replace(strings.TrimSpace(string(b64))); got != address(t, mailbox) {
-				t.Errorf("%s: d_ and openssl's SHA-384 of identity.doc, in base64url, is %s, the address is %s", mailbox, got, address(t, mailbox))
+			if got := "d_" + LowerASCII(strings.NewReplacer("\n", "", "=", "").Replace(string(b32))); got != address(t, mailbox) {
+				t.Errorf("%s: d_ and openssl's SHA-384 of identity.doc, in base32, is %s, the address is %s", mailbox, got, address(t, mailbox))
 			}
 		}
 	})
@@ -140,7 +142,7 @@ func TestVectorsByToolsNotOurs(t *testing.T) {
 		// certificate.
 		identity := func(t *testing.T, mailbox string) string {
 			t.Helper()
-			der, ok := bytes.CutPrefix(file(t, mailbox+"/identity.doc"), []byte("dromas-v1\n"))
+			der, ok := bytes.CutPrefix(file(t, mailbox+"/identity.doc"), []byte(IdentityTag+"\n"))
 			if !ok {
 				t.Fatalf("%s/identity.doc does not begin with its tag line", mailbox)
 			}

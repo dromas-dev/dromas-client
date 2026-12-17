@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerates the dromas v1 test vectors with stock tools only: bash, od, base64, fold, sha256sum, openssl 3.5 or later
+# Regenerates the dromas v1 test vectors with stock tools only: bash, od, base64, base32, fold, sha256sum, openssl 3.5 or later
 # (genpkey, pkey, pkeyutl, dgst -sha384, base64), and age >= 1.3 for the ciphertext.
 # Everything is deterministic, except message/a-to-b.age, which age encrypts only when its file is missing: every
 # signature is ML-DSA-87's deterministic variant (-pkeyopt deterministic:1, which FIPS 204 §3.4 keeps for tests; a
@@ -39,7 +39,7 @@ asc() { printf '%s' "$1" | od -An -tx1 | tr -d ' \n'; }
 bin() { printf "$(printf '%s' "$1" | sed 's/../\\x&/g')"; } # hex → bytes on stdout
 hex() { od -An -v -tx1 | tr -d ' \n'; }                     # stdin → hex
 b64() { base64 | tr -d '\n'; }
-address() { printf d_; openssl dgst -sha384 -binary | openssl base64 -A | tr "+/" "-_"; echo; } # stdin → "d_" and its SHA-384 in base64url (RFC 4648 §5; 48 bytes take no padding), as an address file holds it
+address() { printf d_; openssl dgst -sha384 -binary | base32 | tr -d '\n=' | tr A-Z a-z; echo; } # stdin → "d_" and its SHA-384 in lowercase base32 without padding (RFC 4648 §6), as an address file holds it
 # An age recipient as age writes one: Bech32 (BIP 173) of bytes under a human-readable part, in lowercase, with no
 # limit on its length (age has none).
 bech32() { # <human-readable part> <bytes, hex>
@@ -84,7 +84,7 @@ mkdir -p a b message prekey envelope cert plain revoke revoked pass json answer
 for m in a b a-work b-work a-work-2; do mlkey "mldsa/input/$m.ml-dsa-87" ML-DSA-87 "$KEYS/$m.pem"; done
 mlkey mldsa/input/other.ml-dsa-65 ML-DSA-65 "$KEYS/other-65.pem"
 for m in a b; do
-  { printf 'dromas-v1\n'; spki "$KEYS/$m.pem"; } > "$m/identity.doc"
+  { printf 'dromas-identity-v1\n'; spki "$KEYS/$m.pem"; } > "$m/identity.doc"
   address < "$m/identity.doc" > "$m/address"
 done
 A=$(cat a/address); B=$(cat b/address)
@@ -197,7 +197,7 @@ pv bad-a-quoted-name 'dromas-pass "address"="%s", rank="%s", not_after="%s", sig
 pv bad-no-equals-sign 'dromas-pass address "%s", rank="%s", not_after="%s", signature="%s"' "$A" "$SA" "$PT" "$PS"
 pv bad-a-value-neither-a-token-nor-quoted 'dromas-pass address=@%s, rank="%s", not_after="%s", signature="%s"' "$A" "$SA" "$PT" "$PS"
 pv bad-a-control-character-in-a-quoted-value 'dromas-pass address="\001%s", rank="%s", not_after="%s", signature="%s"' "$A" "$SA" "$PT" "$PS"
-pv bad-an-address-of-63-hex 'dromas-pass address="%s", rank="%s", not_after="%s", signature="%s"' "${A:0:63}" "$SA" "$PT" "$PS"
+pv bad-an-address-a-character-short 'dromas-pass address="%s", rank="%s", not_after="%s", signature="%s"' "${A:0:78}" "$SA" "$PT" "$PS"
 pv bad-not-after-not-a-time 'dromas-pass address="%s", rank="%s", not_after="%s", signature="%s"' "$A" "$SA" 2026-13-10T00:10:00Z "$PS" # month 13, quoted, so it is read to its form
 pv bad-the-signature-with-padding-bits-set 'dromas-pass address="%s", rank="%s", not_after="%s", signature="%sLR=="' "$A" "$SA" "$PT" "${PS:0:${#PS}-4}" # the pattern's, and no writer's: "LQ==" is that byte (RFC 4648 §3.5)
 # The longest a value may be (§8: the form a client writes with a rank of 16 digits and a signature of 4,627 bytes,
@@ -368,7 +368,7 @@ case_env refuse-subject-number "{$H,\"sent_at\":\"$NOW\",\"msg_id\":\"$MSG_ID\",
 case_env refuse-sent-at-second-60 "{$H,\"sent_at\":\"2026-10-09T23:59:60Z\",\"msg_id\":\"$MSG_ID\",\"body\":\"hello\"}" "$A" "$B"
 # group (PROTOCOL.md §9.1): every member's address, from and to among them, as a sender writes it, sorted, each once; a reader
 # sorts and takes each once, and reads a group that lacks from or to, an empty or one-entry one among them, as none.
-C=$({ printf 'dromas-v1\n'; spki "$KEYS/other-65.pem"; } | address) # a third address: a group's member is any address
+C=$({ printf 'dromas-identity-v1\n'; spki "$KEYS/other-65.pem"; } | address) # a third address: a group's member is any address
 G=$(printf '%s\n' "$A" "$B" "$C" | LC_ALL=C sort | sed 's/.*/"&"/' | paste -sd, -)
 case_env accept-group "{$H,\"sent_at\":\"$NOW\",\"msg_id\":\"$MSG_ID\",\"body\":\"hello\",\"group\":[$G]}" "$A" "$B"
 case_env accept-group-unsorted-with-a-duplicate "{$H,\"sent_at\":\"$NOW\",\"msg_id\":\"$MSG_ID\",\"body\":\"hello\",\"group\":[\"$C\",\"$B\",\"$A\",\"$B\"]}" "$A" "$B"
@@ -449,6 +449,33 @@ line "$A" "$B" "$ID_A" "$CERT_A" "$CERT_A_SIG" | sed 's/"certificate":"[^"]*",//
 line "$A" "$B" "$ID_A" > "$L"; refuse refuse-signed-by-a-working-key-with-no-certificate "$L" a-work
 sed 's/"body":"hello"/"body":"hellp"/' "$GOOD_LINE" > "$L"; cat "$L" "$GOOD_SIG" > plain/refuse-line-changed-after-signing.txt
 { cat "$GOOD_LINE"; flip < "$GOOD_SIG"; } > plain/refuse-signature-flipped.txt
+mkdir -p mldsa/identity
+# Documents a reader refuses: two of another type (another ML-DSA parameter set), the rest malformed.
+for n in 65 44; do
+  [ -e "$KEYS/other-$n.pem" ] || mlkey "mldsa/input/other.ml-dsa-$n" "ML-DSA-$n" "$KEYS/other-$n.pem"
+  { printf 'dromas-identity-v1\n'; spki "$KEYS/other-$n.pem"; } > "mldsa/identity/unsupported-ml-dsa-$n.doc"
+done
+head -c -1 a/identity.doc > mldsa/identity/truncated.doc
+{ cat a/identity.doc; printf '\0'; } > mldsa/identity/trailing-byte.doc
+spki "$KEYS/a.pem" > mldsa/identity/no-tag.doc
+{ printf 'dromas-identity-v2\n'; spki "$KEYS/a.pem"; } > mldsa/identity/wrong-tag.doc
+{ printf 'dromas-identity-v1\r\n'; spki "$KEYS/a.pem"; } > mldsa/identity/crlf.doc
+{ printf 'dromas-identity-v1\n'; openssl pkey -in "$KEYS/a.pem" -pubout; } > mldsa/identity/pem.doc # PEM, openssl's default, for DER
+# id-ml-dsa-87 with NULL parameters, which RFC 9881 §2 says MUST be absent: each length two longer.
+{ printf 'dromas-identity-v1\n'; bin 30820a34300d06096086480165030403130500; spki "$KEYS/a.pem" | tail -c +18; } > mldsa/identity/parameters-null.doc
+# The key's BIT STRING claiming one unused bit, which A's key, its last byte even, leaves a valid DER BIT STRING.
+{ printf 'dromas-identity-v1\n'; spki "$KEYS/a.pem" | head -c 21; printf '\1'; spki "$KEYS/a.pem" | tail -c +23; } > mldsa/identity/unused-bits.doc
+# Where other-spki ends (PROTOCOL.md §4.1). ML-DSA-65's SubjectPublicKeyInfo with an element after its key, and with
+# one after its parameters: each length longer by what it holds, malformed. Its parameters a BOOLEAN in BER, whose
+# contents only its algorithm defines: another type. id-ml-dsa-87 with its arc 840 in a byte too many, which is not
+# DER: malformed. An OID whose last arc is 2^64, ten bytes: another type, whatever the size of its arcs.
+O65=$(spki "$KEYS/other-65.pem" | hex) # 3082 and its length, then the AlgorithmIdentifier 300b0609 and the OID's 9 bytes, then the BIT STRING
+L65=$((16#${O65:4:4}))
+{ printf 'dromas-identity-v1\n'; bin "3082$(printf %04x $((L65 + 2)))${O65:8}0500"; } > mldsa/identity/element-after-the-key-of-another-type.doc
+{ printf 'dromas-identity-v1\n'; bin "3082$(printf %04x $((L65 + 4)))300f${O65:12:22}05000500${O65:34}"; } > mldsa/identity/element-after-the-parameters-of-another-type.doc
+{ printf 'dromas-identity-v1\n'; bin "3082$(printf %04x $((L65 + 3)))300e${O65:12:22}010101${O65:34}"; } > mldsa/identity/unsupported-parameters-not-der.doc
+{ printf 'dromas-identity-v1\n'; bin 30820a33300c060a60808648016503040313; spki "$KEYS/a.pem" | tail -c +18; } > mldsa/identity/oid-not-der.doc
+{ printf 'dromas-identity-v1\n'; bin 30820a3b30140612608648016503040382808080808080808000; spki "$KEYS/a.pem" | tail -c +18; } > mldsa/identity/unsupported-oid-arc-2-64.doc
 # A sender of a key type nobody here verifies: refused so if the document is the sender's, and as sender_mismatch if it
 # is not.
 OTHER_DOC=mldsa/identity/unsupported-ml-dsa-65.doc
@@ -616,21 +643,6 @@ for m in a b; do
   cp "$m/identity.doc" "mldsa/$m/identity.doc"
   cp "$m/address" "mldsa/$m/address"
 done
-# Documents a reader refuses: two of another type (another ML-DSA parameter set), the rest malformed.
-for n in 65 44; do
-  [ -e "$KEYS/other-$n.pem" ] || mlkey "mldsa/input/other.ml-dsa-$n" "ML-DSA-$n" "$KEYS/other-$n.pem"
-  { printf 'dromas-v1\n'; spki "$KEYS/other-$n.pem"; } > "mldsa/identity/unsupported-ml-dsa-$n.doc"
-done
-head -c -1 mldsa/a/identity.doc > mldsa/identity/truncated.doc
-{ cat mldsa/a/identity.doc; printf '\0'; } > mldsa/identity/trailing-byte.doc
-spki mldsa/a/key.pem > mldsa/identity/no-tag.doc
-{ printf 'dromas-v2\n'; spki mldsa/a/key.pem; } > mldsa/identity/wrong-tag.doc
-{ printf 'dromas-v1\r\n'; spki mldsa/a/key.pem; } > mldsa/identity/crlf.doc
-{ printf 'dromas-v1\n'; openssl pkey -in mldsa/a/key.pem -pubout; } > mldsa/identity/pem.doc # PEM, openssl's default, for DER
-# id-ml-dsa-87 with NULL parameters, which RFC 9881 §2 says MUST be absent: each length two longer.
-{ printf 'dromas-v1\n'; bin 30820a34300d06096086480165030403130500; spki mldsa/a/key.pem | tail -c +18; } > mldsa/identity/parameters-null.doc
-# The key's BIT STRING claiming one unused bit, which A's key, its last byte even, leaves a valid DER BIT STRING.
-{ printf 'dromas-v1\n'; spki mldsa/a/key.pem | head -c 21; printf '\1'; spki mldsa/a/key.pem | tail -c +23; } > mldsa/identity/unused-bits.doc
 # Key files a client refuses: OpenSSL's default form (the seed and the expanded key), the expanded key alone, and a
 # seed-only key of another parameter set.
 mlkey mldsa/input/a.ml-dsa-87 ML-DSA-87 mldsa/key/bad-seed-and-expanded.pem seed-priv

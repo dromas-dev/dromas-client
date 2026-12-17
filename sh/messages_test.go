@@ -313,12 +313,23 @@ func TestScriptSendsAndReads(t *testing.T) {
 			t.Errorf("a link to another server, %s: %v", l, r)
 		}
 	}
-	for _, l := range []string{w.srv.URL + "/to/" + b.addr.String() + "/", w.srv.URL + "/v1/" + b.addr.String(), strings.ToUpper(b.addr.String())} {
-		if r := a.send(l, "x"); r.rc == 0 || !strings.Contains(r.err, "not an address or a link to one") {
+	for l, want := range map[string]string{
+		w.srv.URL + "/to/" + b.addr.String() + "/": "not a link to an address on this mailbox's server",
+		w.srv.URL + "/v1/" + b.addr.String():       "not a link to an address on this mailbox's server",
+		b.addr.String()[:74]:                       "not an address: expected 79 characters, got 74",
+	} {
+		if r := a.send(l, "x"); r.rc == 0 || !strings.Contains(r.err, want) {
 			t.Errorf("neither an address nor a link, %s: %v", l, r)
 		}
 	}
-	if w.srv.Count(b.addr) != 2 || !a.bare() {
+	// What a person gives is folded (PROTOCOL.md §4.2), a link's address
+	// among it.
+	for _, l := range []string{strings.ToUpper(b.addr.String()), strings.ToUpper(w.srv.URL) + "/to/" + strings.ToUpper(b.addr.String())} {
+		if r := a.send(l, "folded"); r.rc != 0 {
+			t.Errorf("an address in capitals, %s: %v", l, r)
+		}
+	}
+	if w.srv.Count(b.addr) != 4 || !a.bare() {
 		t.Errorf("a refused destination made a message: %d held", w.srv.Count(b.addr))
 	}
 	if strings.Contains(string(*posted), "SSH SIGNATURE") || strings.Contains(string(*posted), `"from"`) {
@@ -327,7 +338,7 @@ func TestScriptSendsAndReads(t *testing.T) {
 	w.honest()
 	n := len(w.srv.Requests())
 	d := b.recv()
-	if d.rc != 0 || !slices.Equal(d.bodies(), []string{"hello B", "second, \"quoted\" <tags> & ünïcode\n"}) {
+	if d.rc != 0 || !slices.Equal(d.bodies(), []string{"hello B", "second, \"quoted\" <tags> & ünïcode\n", "folded", "folded"}) {
 		t.Fatalf("B's drain: %v", d)
 	}
 	var reads []string
@@ -343,8 +354,8 @@ func TestScriptSendsAndReads(t *testing.T) {
 		t.Error("a delivered line carries the identity document")
 	}
 	inbox := b.files("inbox")
-	if w.srv.Count(b.addr) != 0 || len(inbox) != 2 {
-		t.Errorf("not both acked and kept: %d held, inbox %q", w.srv.Count(b.addr), inbox)
+	if w.srv.Count(b.addr) != 0 || len(inbox) != 4 {
+		t.Errorf("not each acked and kept: %d held, inbox %q", w.srv.Count(b.addr), inbox)
 	}
 	var seen []string
 	for l := range strings.Lines(b.read("seen")) {
@@ -766,5 +777,41 @@ func TestScriptAsksAboutTheSenderItsSignatureProves(t *testing.T) {
 	})
 	if d := b.recv(); len(d.messages) != 0 || d.refused("sender_revoked") != 1 {
 		t.Errorf("a revoked sender's message listed as C's: %v", d)
+	}
+}
+
+// The script reads a link to its server as the Go client does
+// (Mailbox.Destination): the scheme and server name in any case, a default
+// port written or not, the address percent-decoded and folded, and the query
+// and fragment unread (PROTOCOL.md §4.2, §4.3). A link to another server, one
+// with user information, https on port 80 and a path of another form are
+// refused.
+func TestTheScriptReadsALinkAsTheGoClientDoes(t *testing.T) {
+	t.Parallel()
+	need(t, scriptTools...)
+	a := protocol.AddressOf([]byte("a")).String()
+	for link, ok := range map[string]bool{
+		"https://dromas.dev/to/" + a:                       true,
+		"HTTPS://Dromas.DEV/to/" + a:                       true,
+		"https://dromas.dev:443/to/" + a:                   true,
+		"https://dromas.dev/to/" + a + "?utm=x#y":          true,
+		"https://dromas.dev/to/d%5F" + a[2:]:               true,
+		"https://dromas.dev/to/" + strings.ToUpper(a):      true,
+		strings.ToUpper(a):                                 true,
+		"https://dromas.dev:80/to/" + a:                    false,
+		"https://dromas.dev:8443/to/" + a:                  false,
+		"https://someone@dromas.dev/to/" + a:               false,
+		"http://dromas.dev/to/" + a:                        false,
+		"https://dromas.dev/to/" + a + "/":                 false,
+		"https://dromas.dev/v1/" + a:                       false,
+		"https://dromas.dev/to/d%00" + a[2:]:               false,
+		"https://dromas.dev/to/" + a[:40] + "%00" + a[40:]: false,
+		"https://dromas.dev/to/" + a[:78] + "%5F":          false,
+		a[:78]: false,
+	} {
+		out, err := bash(t, append(scratch(t), "DR_SERVER_URL=https://dromas.dev"), "dr_dest '"+link+"'")
+		if got := err == nil && strings.TrimSpace(out) == a; got != ok {
+			t.Errorf("%s: %q, %v; want taken %v", link, out, err, ok)
+		}
 	}
 }

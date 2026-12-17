@@ -126,7 +126,7 @@ func (e *APIError) words() string {
 	case protocol.CodeInvalidRequest:
 		return "the server could not read the request: a bug in this client, or a server that reads the protocol otherwise"
 	case protocol.CodeInvalidAddress:
-		return "the server does not take that as an address, which is \"d_\" and 64 characters of base64url"
+		return "the server does not take that as an address, which is \"d_\" and 77 characters of lowercase base32"
 	case protocol.CodeIdentityMismatch:
 		return "the server finds that the identity document does not hash to the address, or is not in its one form"
 	case protocol.CodeInvalidKey:

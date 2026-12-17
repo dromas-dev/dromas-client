@@ -409,7 +409,7 @@ func TestAListThatCannotBeReadStopsTheDrain(t *testing.T) {
 	e := newEnv(t)
 	a, b := e.heldMailbox(), e.heldMailbox()
 	send(t, a, b, "waits")
-	for name, text := range map[string]string{"allowed": "not an address\n", "blocked": strings.ToUpper(a.Address().String()) + "\n"} {
+	for name, text := range map[string]string{"allowed": "not an address\n", "blocked": a.Address().String()[:78] + "\n"} {
 		if err := os.WriteFile(filepath.Join(b.Dir(), name), []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}

@@ -959,20 +959,21 @@ func TestTheLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	allows(t, b, a)
-	for _, to := range []string{b.Link(), b.Address().String()} {
+	// What a person gives is folded (PROTOCOL.md §4.2).
+	for _, to := range []string{b.Link(), b.Address().String(), strings.ToUpper(b.Address().String())} {
 		if err := do(ctx, "send", []string{to}, strings.NewReader("to "+to), io.Discard, io.Discard); err != nil {
 			t.Fatalf("send %s: %v", to, err)
 		}
 	}
-	if res, err := b.Receive(ctx); err != nil || len(res.Delivered) != 2 {
+	if res, err := b.Receive(ctx); err != nil || len(res.Delivered) != 3 {
 		t.Fatalf("receive: %v %+v", err, res)
 	}
 	for to, want := range map[string]string{
 		"https://elsewhere.example/to/" + b.Address().String(): "a link to another server: this mailbox's server is " + srv.URL,
 		srv.URL + ".example/to/" + b.Address().String():        "a link to another server",
-		b.Link() + "/":                          "not an address, a link to one, or an alias",
-		srv.URL + "/v1/" + b.Address().String(): "not an address, a link to one, or an alias",
-		strings.ToUpper(b.Address().String()):   "not an address, a link to one, or an alias",
+		b.Link() + "/":                          "not a link to an address on this mailbox's server",
+		srv.URL + "/v1/" + b.Address().String(): "not a link to an address on this mailbox's server",
+		b.Address().String()[:74]:               "not an address: expected 79 characters, got 74",
 	} {
 		err := do(ctx, "send", []string{to}, strings.NewReader("x"), io.Discard, io.Discard)
 		var r *client.RefusedError
@@ -2498,7 +2499,7 @@ func TestCertRevokeEarlierSaysWhatHappenedToEach(t *testing.T) {
 // (#383). A fake server makes no fault of the mailbox, so the remedy's result is
 // built here.
 func TestCertRevokeEarlierSaysARevocationTakenAndNotKeptIsRevoked(t *testing.T) {
-	own, err := protocol.ParseAddress("d_" + strings.Repeat("ab", 32))
+	own, err := protocol.ParseAddress("d_" + strings.Repeat("ab", 38) + "a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2541,7 +2542,7 @@ func TestCertRevokeEarlierSaysARevocationTakenAndNotKeptIsRevoked(t *testing.T) 
 // revocation refused, the fault after the renewal was not printed. The
 // remedy's result is built here, as a fake server makes no fault of the mailbox.
 func TestCertRevokeEarlierSaysAFaultOfTheMailboxAfterWhatBecameOfEach(t *testing.T) {
-	own, err := protocol.ParseAddress("d_" + strings.Repeat("ab", 32))
+	own, err := protocol.ParseAddress("d_" + strings.Repeat("ab", 38) + "a")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1252,7 +1252,7 @@ paths:
       - name: address
         in: path
         required: true
-        description: A mailbox's address, `d_` and 64 characters of base64url. Any other path is `404`.
+        description: A mailbox's address, `d_` and 77 characters of lowercase base32, as `PROTOCOL.md` §4.3 reads a path segment. Any other path is `404`.
         schema:
           $ref: '#/components/schemas/Address'
     get:
@@ -1437,7 +1437,7 @@ components:
       name: address
       in: path
       required: true
-      description: A mailbox's address, `d_` and 64 characters of base64url (`PROTOCOL.md` §4.2). A first segment that begins with an ASCII letter and `_` and is not an address, another form's among them, is `400 invalid_address`; any other first segment is a route the server does not offer, a plain `404` or `405` (`PROTOCOL.md` §11.2).
+      description: A mailbox's address, `d_` and 77 characters of lowercase base32 (`PROTOCOL.md` §4.2). A first segment that begins with an ASCII letter and `_` and is not an address, another form's among them, is `400 invalid_address`; any other first segment is a route the server does not offer, a plain `404` or `405` (`PROTOCOL.md` §11.2).
       schema:
         $ref: '#/components/schemas/Address'
     id:
@@ -1539,7 +1539,7 @@ components:
       required: true
       schema:
         type: string
-        pattern: '^/v1/d_[A-Za-z0-9_-]{64}/messages/[0-9a-f]{64}$'
+        pattern: '^/v1/d_[a-z2-7]{76}[acegikmoqsuwy246]/messages/[0-9a-f]{64}$'
 
   responses:
     Done:
@@ -2143,9 +2143,9 @@ components:
       type: string
       pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
     Address:
-      description: A mailbox's address, `d_` and the SHA-384 of its identity document in base64url (RFC 4648 §5) without padding, 66 characters (`PROTOCOL.md` §4.2).
+      description: A mailbox's address, `d_` and the SHA-384 of its identity document in lowercase base32 (RFC 4648 §6) without padding, 79 characters, the last of which carries 4 bits and a zero bit (`PROTOCOL.md` §4.2).
       type: string
-      pattern: '^d_[A-Za-z0-9_-]{64}$'
+      pattern: '^d_[a-z2-7]{76}[acegikmoqsuwy246]$'
     MessageID:
       description: A message id, the lowercase hex SHA-256 of its ciphertext.
       type: string
@@ -2205,10 +2205,10 @@ components:
         certificate_signature:
           $ref: '#/components/schemas/CertificateSignature'
     Certificate:
-      description: The certificate's statement, for the working key that signed the prekey statement beside it, where its rank is not 0 (`PROTOCOL.md` §5.2, §7). A statement is at most 3,630 bytes, with a serial of 16 digits, so at most 4,840 characters of base64.
+      description: The certificate's statement, for the working key that signed the prekey statement beside it, where its rank is not 0 (`PROTOCOL.md` §5.2, §7). A statement is at most 3,643 bytes, with a serial of 16 digits, so at most 4,860 characters of base64.
       anyOf:
         - $ref: '#/components/schemas/Bytes'
-          maxLength: 4840
+          maxLength: 4860
         - type: 'null'
     CertificateSignature:
       description: The identity's signature over `certificate` (`PROTOCOL.md` §7).
@@ -2399,7 +2399,7 @@ components:
     ACLEntry:
       description: An address, or `*`, which matches every address.
       type: string
-      pattern: '^(\*|d_[A-Za-z0-9_-]{64})$'
+      pattern: '^(\*|d_[a-z2-7]{76}[acegikmoqsuwy246])$'
     AdoptRequest:
       type: object
       additionalProperties: false
