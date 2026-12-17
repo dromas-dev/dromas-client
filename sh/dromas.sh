@@ -35,7 +35,7 @@ set -o pipefail; umask 077
 export LC_ALL=C   # every pattern and tool reads bytes, as the Go client does: under another locale [0-9] can take a digit that is not ASCII, and [A-Z] can miss I
 DR_SERVER_URL=${DR_SERVER_URL:-https://dromas.dev}
 DR=${DR_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/dromas-sh/${DR_MAILBOX:-default}}   # one mailbox per directory, of this script's own: never the Go client's (its DROMAS_CONFIG and ~/.config/dromas/, dr_ownmailbox), and never the working directory
-DR_VERSION=0.6   # the version of the protocol this script implements, which every request names in Dromas-Version (PROTOCOL.md §11.17): the major and minor of the Go client's release, which task release holds to the minor it releases
+DR_VERSION=0.7   # the version of the protocol this script implements, which every request names in Dromas-Version (PROTOCOL.md §11.17): the major and minor of the Go client's release, which task release holds to the minor it releases
 DR_LOCK_WAIT=${DR_LOCK_WAIT:-120}   # how many seconds a command waits for the mailbox's lock while another command of the mailbox holds it: what apt waits for its own lock when no one is at a terminal
 dr_openssl(){ # → 0 only where openssl is OpenSSL 3.5 or later, the first with ML-DSA-87, which makes and checks every signature (PROTOCOL.md §3.2): LibreSSL has none
   local v; v=$(openssl version 2> /dev/null)

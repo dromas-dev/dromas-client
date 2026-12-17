@@ -9,7 +9,7 @@ import (
 
 // scriptVersion is the version of the protocol the script names in every
 // request.
-const scriptVersion = "0.6"
+const scriptVersion = "0.7"
 
 // The script names its version in every request (PROTOCOL.md §11.17), and a
 // 410 client_version_unsupported is said in the script's words, with
@@ -28,10 +28,10 @@ func TestTheScriptNamesItsVersion(t *testing.T) {
 	}
 
 	// Retired: the script's words, the floor once it has its form.
-	w.srv.SetPolicy(protocol.ServerDocument{MinVersion: "0.7"})
+	w.srv.SetPolicy(protocol.ServerDocument{MinVersion: "0.8"})
 	r := b.sh("bash " + script + " recv")
-	if r.rc == 0 || !strings.Contains(r.err, `"status":410,"code":"client_version_unsupported","min_version":"0.7"`) ||
-		!strings.Contains(r.err, "this server no longer takes this client's version, 0.6: upgrade this client; the oldest it takes is 0.7") {
+	if r.rc == 0 || !strings.Contains(r.err, `"status":410,"code":"client_version_unsupported","min_version":"0.8"`) ||
+		!strings.Contains(r.err, "this server no longer takes this client's version, 0.7: upgrade this client; the oldest it takes is 0.8") {
 		t.Fatalf("recv at a server that retired its version: %v", r)
 	}
 }
