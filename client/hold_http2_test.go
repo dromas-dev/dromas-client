@@ -344,9 +344,12 @@ func goAwayMailbox(t *testing.T, after time.Duration) (b *client.Mailbox, dials 
 // goAway answers the first request on c with GOAWAY, after it has waited
 // after, and closes c. It writes apart from its reading and reads until c
 // closes, as a server does: c is a pipe, which holds nothing a side writes
-// until the other reads it.
+// until the other reads it. A wait ends early once c closes, so no goroutine
+// of goAway outlives a test's bubble.
 func goAway(c net.Conn, after time.Duration) {
 	writes := make(chan func() error, 4)
+	closed := make(chan struct{})
+	defer close(closed)
 	go func() {
 		defer c.Close() //nolint:errcheck // a test's connection
 		for w := range writes {
@@ -376,7 +379,11 @@ func goAway(c net.Conn, after time.Duration) {
 			if !shed {
 				shed = true
 				writes <- func() error {
-					time.Sleep(after)
+					select {
+					case <-time.After(after):
+					case <-closed:
+						return net.ErrClosed
+					}
 					_ = fr.WriteGoAway(0, http2.ErrCodeNo, nil)
 					return net.ErrClosed // and close c
 				}
