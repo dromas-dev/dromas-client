@@ -91,7 +91,7 @@ func TestMLDSAKeysAreACVPs(t *testing.T) {
 	}
 }
 
-// Each mailbox's identity document is "dromas-v1", LF and the DER
+// Each mailbox's identity document is "dromas-identity-v1", LF and the DER
 // SubjectPublicKeyInfo of its key, IdentitySize bytes, and its address
 // is the SHA-384 of the document; the key file is the document's key, and the
 // other mailbox's is not.
@@ -122,10 +122,10 @@ func TestMLDSAVectorIdentities(t *testing.T) {
 			t.Errorf("%s: %s's key is taken as its own", m, other)
 		}
 	}
-	// Every document shares its first 32 bytes, the tag line and the DER
+	// Every document shares its first 41 bytes, the tag line and the DER
 	// before the key (PROTOCOL.md §4.1).
-	if a, b := read(t, "mldsa/a/identity.doc"), read(t, "mldsa/b/identity.doc"); !bytes.Equal(a[:32], b[:32]) || bytes.Equal(a[:33], b[:33]) {
-		t.Error("the documents of A and B do not share exactly their first 32 bytes")
+	if a, b := read(t, "mldsa/a/identity.doc"), read(t, "mldsa/b/identity.doc"); !bytes.Equal(a[:41], b[:41]) || bytes.Equal(a[:42], b[:42]) {
+		t.Error("the documents of A and B do not share exactly their first 41 bytes")
 	}
 }
 
@@ -170,8 +170,11 @@ func TestMLDSAVectorBadIdentities(t *testing.T) {
 	}
 	// parameters-null names id-ml-dsa-87: refused as malformed, not as
 	// another type.
-	var info spki
-	if _, err := asn1.Unmarshal(read(t, "mldsa/identity/parameters-null.doc")[len(IdentityTag)+1:], &info); err != nil || !info.Algorithm.Algorithm.Equal(oidMLDSA87) {
+	var info struct {
+		Algorithm pkix.AlgorithmIdentifier
+		PublicKey asn1.BitString
+	}
+	if _, err := asn1.Unmarshal(read(t, "mldsa/identity/parameters-null.doc")[len(IdentityTag)+1:], &info); err != nil || !oidMLDSA87.EqualASN1OID(info.Algorithm.Algorithm) {
 		t.Errorf("parameters-null.doc: control: not a SubjectPublicKeyInfo of id-ml-dsa-87: %v", err)
 	}
 }

@@ -40,7 +40,7 @@ func TestTheMandatoryTypesAreTheSpecsTable(t *testing.T) {
 	if !bytes.HasPrefix(der, prefix) || len(der) != len(prefix)+mldsa.MLDSA87PublicKeySize {
 		t.Errorf("§4.1's prefix is %x, and crypto/x509 writes %x", prefix, der[:len(der)-mldsa.MLDSA87PublicKeySize])
 	}
-	if !strings.Contains(string(spec), "`D` is exactly 2,624 bytes") || IdentitySize != 2624 {
+	if !strings.Contains(string(spec), "`D` is exactly 2,633 bytes") || IdentitySize != 2633 {
 		t.Errorf("§4.1 states another size of D than IdentitySize, %d", IdentitySize)
 	}
 }

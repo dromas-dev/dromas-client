@@ -92,7 +92,7 @@ func TestMLDSAVectorsByOpenSSL(t *testing.T) {
 	spkiOf := func(t *testing.T, mailbox string) string {
 		t.Helper()
 		doc := file(t, mailbox+"/identity.doc")
-		der, ok := bytes.CutPrefix(doc, []byte("dromas-v1\n"))
+		der, ok := bytes.CutPrefix(doc, []byte(IdentityTag+"\n"))
 		if !ok {
 			t.Fatalf("%s/identity.doc does not begin with its tag line", mailbox)
 		}
@@ -152,12 +152,18 @@ func TestMLDSAVectorsByOpenSSL(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			b64, err := run(t, sum, "base64", "-A")
+			if _, err := exec.LookPath("base32"); err != nil {
+				t.Logf("%s: base32 is not installed, so the address is not made again", m)
+				continue
+			}
+			cmd := exec.Command("base32")
+			cmd.Stdin = bytes.NewReader(sum)
+			b32, err := cmd.Output()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := "d_" + strings.NewReplacer("+", "-", "/", "_").Replace(strings.TrimSpace(string(b64))); got != strings.TrimSpace(string(file(t, m+"/address"))) {
-				t.Errorf("%s: d_ and openssl's SHA-384 of identity.doc, in base64url, is %s", m, got)
+			if got := "d_" + LowerASCII(strings.NewReplacer("\n", "", "=", "").Replace(string(b32))); got != strings.TrimSpace(string(file(t, m+"/address"))) {
+				t.Errorf("%s: d_ and openssl's SHA-384 of identity.doc, in coreutils' base32, is %s", m, got)
 			}
 		}
 	})

@@ -93,9 +93,9 @@ func (b *Mailbox) addresses(name string) ([]protocol.Address, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		a, err := protocol.ParseAddress(line)
-		if err != nil {
-			return nil, refuse("%s, line %d: not an address (\"d_\" and 64 characters of base64url)", b.path(name), i+1)
+		a, why := givenAddress(line)
+		if why != "" {
+			return nil, refuse("%s, line %d: %s", b.path(name), i+1, why)
 		}
 		out = append(out, a)
 	}
@@ -448,7 +448,7 @@ func (b *Mailbox) removeAllowed(a protocol.Address) error {
 	// Every other line stays as it is, a comment among them.
 	var kept []byte
 	for l := range strings.Lines(string(data)) {
-		if x, err := protocol.ParseAddress(strings.TrimSpace(l)); err == nil && x == a {
+		if x, err := GivenAddress(strings.TrimSpace(l)); err == nil && x == a {
 			continue
 		}
 		kept = append(kept, l...)

@@ -12,44 +12,31 @@ import (
 )
 
 func TestParseAddress(t *testing.T) {
-	good := "d_cQWI5V637Kkg9AWjpdQkdGQyyZkFBoODbEzV6vzi1iDBJKlKd-EoytTEpyyvY4eD" // testdata/vectors/a/address
+	good := "d_gfqq6vvljkciulfhvfx5g7sjvaa4u3qycvyg7jejjmxjsthbkv5zyy3bqrix4ucwkin3wl3amjefo" // testdata/vectors/a/address
 	a, err := ParseAddress(good)
-	if err != nil || a.String() != good || len(good) != AddressLen {
+	if err != nil || a.String() != good || len(good) != AddressLen || AddressLen != 79 {
 		t.Fatalf("ParseAddress(%q) = %v, %v", good, a, err)
 	}
 	if a != AddressOf(read(t, "a/identity.doc")) {
 		t.Fatal("vector a's address is not the SHA-384 of its identity document")
 	}
-	// What follows the first "_" may begin with "-" or "_": it is the
-	// address's 48 bytes, whatever they are.
-	for _, s := range []string{"d_-" + good[3:], "d__" + good[3:]} {
-		if b, err := ParseAddress(s); err != nil || b.String() != s {
-			t.Errorf("ParseAddress(%q) = %v, %v", s, b, err)
-		}
-	}
 	// A form this version does not define, the bytes bare, the other case,
-	// base64's alphabet or its padding: none is an address.
-	for _, s := range []string{"", good[2:], good[:65], good + "A", "e_" + good[2:], "D_" + good[2:], "d-" + good[2:], "dd_" + good[3:],
-		"d_" + good[2:] + "==", good[:65] + "=", good[:21] + "+" + good[22:], good[:21] + "/" + good[22:], good[:21] + "." + good[22:], " " + good[1:]} {
+	// padding, a character base32 lacks, and the last character with its
+	// unused bit set ("p" is "o" and 1), which a decoder that drops the bit
+	// reads as the same 48 bytes: none is an address.
+	for _, s := range []string{"", good[2:], good[:78], good + "a", "e_" + good[2:], "D_" + good[2:], "d-" + good[2:], "dd_" + good[3:],
+		strings.ToUpper(good), "d_" + strings.ToUpper(good[2:]), good[:40] + "Q" + good[41:], good[:78] + "p", good[:78] + "=", good[:40] + "1" + good[41:],
+		good[:40] + "8" + good[41:], " " + good[1:]} {
 		if _, err := ParseAddress(s); err == nil {
 			t.Errorf("accepted %q", s)
 		}
 	}
-	other := strings.Map(func(r rune) rune {
-		switch {
-		case 'a' <= r && r <= 'z':
-			return r - 'a' + 'A'
-		case 'A' <= r && r <= 'Z':
-			return r - 'A' + 'a'
-		}
-		return r
-	}, good[2:])
-	if b, err := ParseAddress("d_" + other); err != nil || b == a {
-		t.Errorf("the address with its letters in the other case is not another address: %v, %v", b, err)
-	}
 	var got struct{ A Address }
 	if err := json.Unmarshal([]byte(`{"A":"`+good[2:]+`"}`), &got); err == nil {
 		t.Error("JSON accepted an address without its form")
+	}
+	if err := json.Unmarshal([]byte(`{"A":"`+strings.ToUpper(good)+`"}`), &got); err == nil {
+		t.Error("JSON accepted an uppercase address")
 	}
 }
 

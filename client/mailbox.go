@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"filippo.io/age"
 	"github.com/dromas-dev/dromas-client/client/internal/sign"
@@ -34,7 +35,7 @@ const DefaultBase = "https://dromas.dev"
 // it anything, and it answers with a signed reply saying what it checked and
 // carrying the body back. A message to it is readable by dromas.dev's
 // operator, who runs it.
-const EchoAddress = "d_QGnwhx4dTMGWuVDvVof0-J6p-8tA4oxE4q9mw0fzMSS9G0g9m4QVEnPk2d-b69gR"
+const EchoAddress = "d_ibu7bby6dvgmdfvzkdxvnb7u7cpkt66lidriyrhcv5tmgr7tgesl2g2ihwnyifisopsntx435pmbc"
 
 // requestTimeout bounds a request of the default HTTP client (stall): the
 // bytes of a ciphertext it sends or fetches, by how long they may go with
@@ -483,7 +484,8 @@ func (b *Mailbox) Link() string { return b.base + protocol.LinkPath + b.Address(
 // server, or one of this mailbox's aliases (see [Mailbox.SetAlias]). A link to
 // another server is refused, since a mailbox sends only through its own: the
 // two are compared by server name (PROTOCOL.md §4.3), so one written with its
-// default port is the same server's.
+// default port is the same server's. The address, given or in a link, is a
+// person's, and read by [GivenAddress].
 func (b *Mailbox) Destination(s string) (protocol.Address, error) {
 	if aliasGrammar.MatchString(s) {
 		// No command holds the mailbox here, so no open of the state file judged
@@ -494,23 +496,70 @@ func (b *Mailbox) Destination(s string) (protocol.Address, error) {
 		return b.alias(s)
 	}
 	if !strings.Contains(s, "://") {
-		a, err := protocol.ParseAddress(s)
-		if err != nil {
-			return a, refuse("not an address, a link to one, or an alias: %s", s)
-		}
-		return a, nil
+		return GivenAddress(s)
 	}
 	if !b.ownLink(s) {
 		return protocol.Address{}, refuse("a link to another server: this mailbox's server is %s", b.base)
 	}
 	u, err := url.Parse(s)
 	base, berr := url.Parse(b.base)
-	if err == nil && berr == nil && !strings.ContainsAny(s, "?#") {
-		if a, err := protocol.ParseAddress(strings.TrimPrefix(u.EscapedPath(), base.EscapedPath()+protocol.LinkPath)); err == nil {
-			return a, nil
+	if err == nil && berr == nil {
+		if a, ok := linkAddress(u, base); ok {
+			return GivenAddress(a)
 		}
 	}
-	return protocol.Address{}, refuse("not an address, a link to one, or an alias: %s", s)
+	return protocol.Address{}, refuse("not a link to an address on this mailbox's server, %s/to/<address>: %s", b.base, s)
+}
+
+// linkAddress reads what a link to the server at base names as an address:
+// the segment of its path after the server URL's own path and "to". The path
+// is read as the server reads it, segment by segment, each percent-decoded
+// (PROTOCOL.md §4.3; RFC 3986 §2.1), so a percent-encoded unreserved
+// character is that character (RFC 3986 §2.3, §6.2.2.2). The query and the
+// fragment are not read.
+func linkAddress(u, base *url.URL) (string, bool) {
+	want := strings.Split(strings.TrimSuffix(base.EscapedPath(), "/")+protocol.LinkPath, "/")
+	got := strings.Split(u.EscapedPath(), "/")
+	if len(got) != len(want) {
+		return "", false
+	}
+	for i := range got {
+		g, gerr := url.PathUnescape(got[i])
+		w, werr := url.PathUnescape(want[i])
+		if gerr != nil || werr != nil || (i < len(got)-1 && g != w) {
+			return "", false
+		}
+		got[i] = g
+	}
+	return got[len(got)-1], true
+}
+
+// GivenAddress parses an address a person gave this client: on its command
+// line, in a link, or in a file its owner writes. It is lowercased first: an
+// address has one case on the wire, and base32 names each value with one
+// letter whatever its case (RFC 4648 §6), as a DNS name is compared without
+// case (RFC 1035 §2.3.3). Nothing a server or another mailbox wrote is
+// folded (PROTOCOL.md §4.2). Text of another length, or with a character no
+// address holds, is refused as not an address, saying which.
+func GivenAddress(s string) (protocol.Address, error) {
+	a, why := givenAddress(s)
+	if why != "" {
+		return a, refuse("%s", why)
+	}
+	return a, nil
+}
+
+// givenAddress is GivenAddress, with the words of its refusal.
+func givenAddress(s string) (protocol.Address, string) {
+	l := protocol.LowerASCII(s)
+	if n := utf8.RuneCountInString(l); n != protocol.AddressLen {
+		return protocol.Address{}, fmt.Sprintf("not an address: expected %d characters, got %d", protocol.AddressLen, n)
+	}
+	a, err := protocol.ParseAddress(l)
+	if err != nil {
+		return a, fmt.Sprintf("not an address: an address is \"d_\" and 77 characters of base32 (a-z, 2-7): %.90q", s)
+	}
+	return a, ""
 }
 
 // ownLink reports whether a link is this mailbox's server's: its server name is

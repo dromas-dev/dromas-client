@@ -52,6 +52,11 @@ case $(uname -s) in
   OpenBSD | NetBSD | DragonFly) allowed+=(-e 'sha256sum is not installed') ;;
 esac
 case $(uname -s) in
+  # Neither macOS nor a BSD base system ships base32, coreutils' tool, which
+  # the addresses are held to on every other runner.
+  Darwin | FreeBSD | OpenBSD | NetBSD | DragonFly) allowed+=(-e 'base32 is not installed') ;;
+esac
+case $(uname -s) in
   # /dev/shm, which TestAllowingASenderCrossesFilesystems writes to, is Linux's
   # second filesystem, and that test is held there alone.
   Linux) ;;

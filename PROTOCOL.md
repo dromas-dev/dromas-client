@@ -77,7 +77,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
   - Appendix B collects every rule.
 - A *line* ends in LF (0x0A). A text "of N lines" is exactly N lines. Such a text contains no CR, and nothing follows its last LF.
 - `‖` is concatenation.
-- An **address** is written as `d_` followed by 64 characters of base64url (RFC 4648 §5) without padding: the rule `address` (Section 4.2). An address has this form wherever it appears: a path, a statement, an envelope.
+- An **address** is written as `d_` followed by 77 characters of base32 (RFC 4648 §6) in lowercase, without padding: the rule `address` (Section 4.2). An address has this form wherever it appears: a path, a statement, an envelope.
 - A **time** is an RFC 3339 timestamp in UTC, to the second, with no leap second. A text with a second of `60` is not a time. An object that ends at a time is valid while a clock reads before that time. At that second, the object has ended.
 
   ```abnf
@@ -267,50 +267,60 @@ A pass leaves 5 minutes for clocks that differ, in place of the skew allowance (
 
 ### 4.1. The identity document
 
-The identity document `D` is the tag line `dromas-v1`, then the identity's public key as a SubjectPublicKeyInfo [RFC 5280] in DER, and nothing after it. `D` is binary. For example, with OpenSSL:
+The identity document `D` is the tag line `dromas-identity-v1`, then the identity's public key as a SubjectPublicKeyInfo [RFC 5280] in DER, and nothing after it. `D` is binary. The tag line names the format of the identity document, and never the version of the protocol. For example, with OpenSSL:
 
-    { printf 'dromas-v1\n'; openssl pkey -in identity.pem -pubout -outform DER; } > identity.doc
+    { printf 'dromas-identity-v1\n'; openssl pkey -in identity.pem -pubout -outform DER; } > identity.doc
 
-An identity key is an ML-DSA-87 key. Its SubjectPublicKeyInfo is as RFC 9881 Section 4 gives it: the algorithm `id-ml-dsa-87` with its parameters absent, and the 2,592-byte public key (FIPS 204 Table 2) as the subject public key. In DER, that is a fixed 22-byte prefix and then the key, and `D` is exactly 2,624 bytes:
+An identity key is an ML-DSA-87 key. Its SubjectPublicKeyInfo is as RFC 9881 Section 4 gives it: the algorithm `id-ml-dsa-87` with its parameters absent, and the 2,592-byte public key (FIPS 204 Table 2) as the subject public key. In DER, that is a fixed 22-byte prefix and then the key. So `D` is a fixed 41-byte prefix, the tag line and that prefix, then the key, and `D` is exactly 2,633 bytes:
 
 ```abnf
-identity-document = %s"dromas-v1" LF spki
+identity-document = %s"dromas-identity-v1" LF spki
 spki              = mldsa87-spki / other-spki
 mldsa87-spki      = %x30.82.0A.32.30.0B.06.09.60.86.48.01.65.03.04.03.13
                     %x03.82.0A.21.00 2592OCTET
-other-spki        = <a DER SEQUENCE of an AlgorithmIdentifier and a BIT STRING whose OID is not id-ml-dsa-87, see [RFC 5280], Section 4.1.2.7>
+other-spki        = <a SubjectPublicKeyInfo in DER whose AlgorithmIdentifier's OID is not id-ml-dsa-87, see [RFC 5280], Section 4.1.2.7>
 ```
 
 - **A key of this type has no key checks.** Every 2,592-byte string is an ML-DSA-87 public key (FIPS 204 Algorithm 23). So one key has one document, and one address.
 - **A document of this type is exactly `mldsa87-spki` after its tag line.**
-- **A reader MUST refuse as `unsupported_key_type`, never as malformed, a document of the form `other-spki` (Section 15.4).** After the tag line, such a document is one DER SEQUENCE of an AlgorithmIdentifier and a BIT STRING, with nothing after it, whose AlgorithmIdentifier's OID is not `id-ml-dsa-87`. The reader classifies the document by that OID alone. It is a key type that this version does not define.
-- **Any other bytes after the tag line are malformed:** `id-ml-dsa-87` with parameters, with another length, or in an encoding that is not DER; any byte after the SEQUENCE; anything that is not such a SEQUENCE.
+- **A reader MUST refuse as `unsupported_key_type`, never as malformed, a document of the form `other-spki` (Section 15.4).** After the tag line, such a document is a SubjectPublicKeyInfo in DER, read as far as a reader that does not know its algorithm can read it, whose AlgorithmIdentifier's OID is not `id-ml-dsa-87`. The reader classifies the document by that OID alone. It is a key type that this version does not define. As far as such a reader reads it, the SubjectPublicKeyInfo is:
+  - one SEQUENCE of an AlgorithmIdentifier and a BIT STRING, with nothing after either, each length in its fewest octets;
+  - an AlgorithmIdentifier of an OID, then at most one element, the parameters. The arcs of the OID may be of any size, each in its fewest octets. The parameters are one element of any type, its tag in one octet (a tag number below 31) and its length in its fewest octets, whose contents only their algorithm defines (RFC 5280 Section 4.1.1.2), so the reader does not read those contents;
+  - a BIT STRING as DER writes one: an unused-bits octet of at most 7, and those bits zero.
+- **Any other bytes after the tag line are malformed:** `id-ml-dsa-87` with parameters, with another length, or in an encoding that is not DER; any byte after the SEQUENCE; anything that is not such a SubjectPublicKeyInfo.
 - **Every client MUST verify ML-DSA-87.** A key type defined after this version is OPTIONAL (Section 14). Each client decides whether to verify such a type, and each server decides whether to register such a type (Section 11.7).
-- **The working key of an ML-DSA-87 identity is an ML-DSA-87 key** (Section 7). A key type defined later states its own working key types.
+- **In this version, the working key of an ML-DSA-87 identity is an ML-DSA-87 key** (Section 7). A later version can add a working key type. A key type defined later states its own working key types.
+- **A key type defined later MUST fix one encoding for each key of the type,** so that one key has one document, and one address.
 
 ### 4.2. The address
 
-The address is the SHA-384 of `D`, written in 66 characters: the name of the address's form, `d`, then `_`, then the 48 bytes of the hash in base64url (RFC 4648 §5) without padding. For example, with OpenSSL: `printf d_; openssl dgst -sha384 -binary < identity.doc | openssl base64 -A | tr '+/' '-_'`. Base64url of 48 bytes needs no padding and leaves no unused bit, so each address has one text form:
+The address is the SHA-384 of `D`, written in 79 characters: the name of the address's form, `d`, then `_`, then the 48 bytes of the hash in base32 (RFC 4648 §6) in lowercase, without padding. For example, with OpenSSL and the `base32` of GNU coreutils: `printf d_; openssl dgst -sha384 -binary < identity.doc | base32 | tr -d '=\n' | tr A-Z a-z`. The 384 bits take 77 characters, and the last character carries 4 bits and a zero bit, so each address has one text form:
 
 ```abnf
-address      = address-form "_" 64base64url-char
+address      = address-form "_" 76base32-char base32-final
 address-form = %s"d"   ; the one form this version defines
+base32-char  = %x61-7A / %x32-37   ; RFC 4648 §6's alphabet, in lowercase
+base32-final = %x61 / %x63 / %x65 / %x67 / %x69 / %x6B / %x6D / %x6F
+               / %x71 / %x73 / %x75 / %x77 / %x79 / "2" / "4" / "6"
+               ; a base32-char whose lowest bit is zero
 ```
 
 - **SHA-384 is NIST's category 4 for collisions (SHA-256 is category 2).** The address is the one part of a mailbox that never changes. Whatever else of the mailbox is renewed, a second preimage of the address names the mailbox permanently.
-- **The text before the first `_` names the address's form.** That first `_` is the delimiter, whatever follows it, because the name of a form never contains `_`. The 64 characters after the delimiter may begin with `-` or `_`. This version defines one form, `d`. A reader MUST refuse an address of any other form as no address.
+- **The name of an address's form is one lowercase ASCII letter, and the `_` after that letter ends the name.** This version defines one form, `d`. A text of any other form is not an `address`, and a reader refuses that text wherever the reader refuses a text that is not an address. Section 11.2 gives the answer to such a text in a path.
 - **An address begins with the name of its form, so a command line never reads an address as an option.**
-- **An address is compared as an exact string, case included.** Two addresses that differ only in case are two addresses.
+- **An address is compared as an exact string.** Wherever this protocol carries an address, only an `address`, in lowercase, is an address. No party folds the case of an address that it reads from a server or from another mailbox.
+- **A client folds to lowercase an address that a person gives the client, before the client reads the address.** A person gives an address on a command line, in a link, or in a file that the person writes. Base32 is case-insensitive (RFC 4648 §6).
 - An address commits to the identity key alone. Renewing the prekey, or changing the prekey's type, never changes the address.
 - An address has no checksum. A mistyped address names no mailbox.
-- Line 1 of `D` is the protocol's version. Another deployment uses its own tag, and so its own address space.
+- **Every server and every client uses the one tag line, so an address names one mailbox at every server.**
 
 ### 4.3. The link
 
 An address is shared as the link `https://<server>/to/<address>`.
 
+- **A path is read segment by segment, each segment percent-decoded (RFC 3986 §2.1).** A server reads a path under `/v1/` and `/to/` so, and a client reads a link so. A percent-encoded unreserved character is that character (RFC 3986 §2.3): `/to/d%5F…` is `/to/d_…`.
 - A server MUST serve a page at that link for exactly an `address` (Section 4.2), and `404` for any other path. The page consists of fixed text, the address, and the server's own link to the address. The page never contains text that a mailbox supplied. The server sends the page with `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex`. The server ignores a query on the link.
-- A client given a link MUST read the address from the link's path, and MUST NOT request the page.
+- A client given a link MUST read the address from the link's path, as the segment after `to`, and MUST NOT request the page. The client reads neither the link's query nor its fragment.
 - A client MUST refuse a link whose scheme or server name (Section 8) is not that of the client's server URL, a link with user information, and an `https` link with a port of 80.
 
 ## 5. Signers
@@ -743,7 +753,7 @@ A revocation record carries an identity's revocations, and the record proves its
   - A list, a fetch, a `HEAD` and an ack check the call again first. Where the change ended the call's pass, the server answers the call as it answers a fresh call, such as with `401` or `410`. It answers `409` only where its second read meets a change too.
   - A renewal, an ACL, a revocation, an adopt and a leave answer `409` at once. A send is answered as a fresh send is where its recipient or its sender no longer stands, and `409` otherwise.
   - A registration answers that case in its own way (Section 11.7, step 8), and an ack whose message another call deleted answers `404` (Section 11.13).
-- **The first segment under `/v1/`.** A first path segment that begins with an ASCII letter and `_` names an address. `d_` is the one address form (Section 4.2). A server answers `400 invalid_address` to such a segment of another form, and to one that is not an `address`. Any other first segment is a route that the server does not offer. No route of this protocol has a first segment whose second character is `_`.
+- **The first segment under `/v1/`.** A first path segment that begins with an ASCII letter and `_` is in an address's place: the name of a form is one letter (Section 4.2). On a route that the server offers, the server answers `400 invalid_address` to such a segment that is not an `address`: a segment of another form, a segment in capitals, or a segment of another length. Any other first segment is a route that the server does not offer. No route of this protocol has a first segment whose second character is `_`.
 - **Unknown routes.** A server answers an unknown route with the router's plain `404` or `405`, which has no code. A retired version comes first (Section 11.4, rule 0): the server answers a request under `/v1/` whose version is retired with `410 client_version_unsupported` on every path but the document's, an unknown route included. A server MAY answer a path that is not in its clean form with a redirect to the clean form, ahead of every check of Section 11.4. A path is not in its clean form when the path has a `.` or `..` segment or two `/` in a row, or is `/v1` or `/to` without its last `/`. A client reads that answer as no answer (Section 11.1). The body of that answer may be of any type. Past a limit, the server answers an unknown route `429 rate_limited`, as for any call. A client reads a plain `404` or `405` by the status alone, as a route that the server does not offer. A client reads a `404` with a code as that code, and a `404` with a code the client does not know as a plain `404` (Section 11.3).
 - **A server answers `408 request_timeout` to a request whose body does not arrive in time.**
 - **A server that cannot complete a request, or is not ready to answer, answers `503 unavailable` with `Retry-After`.** The server sends this answer instead of a wrong answer. A client treats any other `5xx` as the same failure, but with no wait given.
@@ -771,7 +781,7 @@ This table gives each code's meaning, and how a client acts on the code:
 | Status | Code | Meaning |
 |---|---|---|
 | 400 | `invalid_request` | a request body that is not a JSON text Section 3.3 accepts; a member or query parameter, named in `param`, that is missing, unknown, repeated, or has a value the call does not accept, including a byte member that is not base64 in base64's one encoding (Section 2.2); a send's body whose age header does not parse (Section 11.10, step 4) |
-| 400 | `invalid_address` | a first path segment under `/v1/` that begins with an ASCII letter and `_`, and is not an `address` (Sections 4.2, 11.2) |
+| 400 | `invalid_address` | a first path segment under `/v1/` that begins with an ASCII letter and `_`, and is not an `address`, on a route that the server offers (Sections 4.2, 11.2) |
 | 400 | `identity_mismatch` | an identity document that does not hash to the address, or that does not have the form Section 4.1 gives |
 | 400 | `unsupported_key_type` | an identity document of a key type that this protocol does not define, or that this server does not register (Section 4.1) |
 | 400 | `invalid_key` | a prekey statement or certificate that is malformed or badly signed, or a prekey statement whose rank its certificate does not match (Section 5.2) |
@@ -1102,7 +1112,7 @@ A mailbox's ACL says from which senders the mailbox's server accepts messages to
   - `allow` is REQUIRED. In `allow`, `["*"]` matches everyone and `[]` matches nobody. A document without `allow` → `400 invalid_request`.
   - `deny` may be left out, which is the same as an empty `deny`.
   - An ACL with more entries than the server accepts, in both lists together → `413 content_too_large`. The server counts entries as sent, before a repeated entry is read as one entry. A server MUST NOT accept more than 10,000 entries, and MAY accept fewer.
-  - The answer is `200` with the ACL as stored, and no `ETag`. The answer lists `*` first, then each address once, in ascending order of the addresses' 48 bytes (not of their text: base64url's alphabet is not in ASCII order, so the two orders differ).
+  - The answer is `200` with the ACL as stored, and no `ETag`. The answer lists `*` first, then each address once, in ascending order of the addresses' 48 bytes (not of their text: base32's alphabet is not in ASCII order, so the two orders differ).
 - **Get the ACL: `GET /v1/<B>/acl`.** The call carries the mailbox's pass. The server answers the ACL as stored, in that order, with the ACL's `ETag`. That `ETag` is a strong validator that changes whenever the lists change. For a mailbox with no ACL, the server answers `{"allow":["*"],"deny":[]}`, also with a tag. There is no `DELETE` of the ACL.
 - **A `PUT` MAY carry `If-Match` (RFC 9110 §13.1.1), so that the `PUT` replaces only the ACL its writer read.**
 - **Every mailbox has an ACL and the ACL's tag, a mailbox with no ACL set included.** Therefore `If-None-Match: *` on a `PUT` is false (§13.1.2).
@@ -1479,7 +1489,7 @@ A server chooses how it stores things. A server promises a client the following:
 
 ## 14. Compatibility and versioning
 
-Nothing is final until version 1 is declared stable. From that declaration on:
+Nothing is final until version 1 is declared stable, but the identity document and the address, which are final now. From that declaration on:
 
 - **Unknown members are read as Section 3.3 says.**
 - **The identity document and the signed statements match their formats exactly.** The signed statements are the prekey statement, the certificate, the pass, and the two revocation statements. A new format needs a new tag.
@@ -1493,6 +1503,7 @@ Nothing is final until version 1 is declared stable. From that declaration on:
 - **Between two mailboxes, compatibility runs both ways inside a major.** A client reads what a client of an older or a newer minor sends: the envelope's new members are optional.
 - **Features outside version 1.0.** Every feature that a server offers outside version 1.0 is a capability that the server lists in the server's document (Section 11.18). A client uses such a feature of a server only where that server lists the capability. A check that a client makes at a party other than the client's server, named in the client's own configuration, is not a feature of a server, and needs no capability. `latest_version` enables no feature.
 - **`dromas-revoke-v1` stays valid permanently.** A revocation signed in advance therefore keeps working.
+- **`dromas-identity-v1` documents, and every address made from one, stay valid permanently,** in every version that verifies the document's key type. A later format of the identity document is a new tag beside this one, never in its place.
 - **A new identity key type is an addition inside v1.** The identity document has one form for every type (Section 4.1), so a type defined later needs no new tag. Such a type is OPTIONAL for clients and for servers, and ML-DSA-87 stays a type that every client verifies.
 - **The version that defines such a type adds with it an optional member, by which a mailbox declares the identity key types that its client verifies.** A mailbox declares it in its registration and its renewals, and a lookup's answer serves it beside the prekey statement (Sections 11.7 to 11.9). A mailbox whose lookup's answer has no such member verifies ML-DSA-87 alone. A sender whose identity or working key is of a type defined later writes only to a mailbox that declares that type. The declaration steers senders and the server alone: a reader accepts or refuses a message by the types its own client verifies, never by the declaration (Section 12.3, check 4).
 - **A new prekey type is an addition inside v1 (Section 6).**
@@ -1502,6 +1513,7 @@ What version 1 fixes, and how each fixed part can grow inside version 1:
 | Fixed | Grows by |
 |---|---|
 | The identity document and the signed statements, byte for byte (Sections 4.1, 6, 7, 8, 10) | a new format under a new tag; a new identity or prekey key type |
+| The address: the form `d`, the SHA-384 of `D` in lowercase base32 (Section 4.2) | a new form, under a new name, for new mailboxes; every `d` address keeps its meaning |
 | A certificate's validity, a window checked at the verifier, whose longest is each server's own (Sections 7, 11.18) | nothing |
 | The two signer forms, their ranks, how a signed object names its signer, and the order `(c, p)` (Section 5) | nothing |
 | ML-DSA-87's signature: pure, with the empty context string, of exactly 4,627 bytes (Section 3.2) | a new identity key type, with its own signature and its own length; ML-DSA-87 stays |
@@ -1793,12 +1805,16 @@ Every rule of this document, in alphabetical order. A rule that this document bo
 ```abnf
 account-id                 = 1*32( %x61-7A / DIGIT / "-" )
 acl-entry                  = "*" / address
-address                    = address-form "_" 64base64url-char
+address                    = address-form "_" 76base32-char base32-final
 address-form               = %s"d"   ; the one form this version defines
 address-param              = "address" BWS "=" BWS ( address / DQUOTE address DQUOTE )
 adopt-key                  = %s"dra1_" ( 1*254( 4base64url-char ) [ 2base64url-char / 3base64url-char ]
                                      / 2base64url-char / 3base64url-char )   ; at most 1,024 bytes
 age-recipient              = %s"age" *bech32-hrp-char "1" 6*bech32-char
+base32-char                = %x61-7A / %x32-37   ; RFC 4648 §6's alphabet, in lowercase
+base32-final               = %x61 / %x63 / %x65 / %x67 / %x69 / %x6B / %x6D / %x6F
+                             / %x71 / %x73 / %x75 / %x77 / %x79 / "2" / "4" / "6"
+                             ; a base32-char whose lowest bit is zero
 base64                     = *( 4base64-char ) [ base64-final ]
 base64-char                = ALPHA / DIGIT / "+" / "/"
 base64-char-by-16          = %s"A" / %s"Q" / %s"g" / %s"w"   ; its value a multiple of 16
@@ -1823,7 +1839,7 @@ dns-label                  = dns-char [ *61( dns-char / "-" ) dns-char ]
 dns-name                   = dns-label *( "." dns-label )   ; at most 253 characters
 envelope-line              = 1*( %x00-09 / %x0B-FF ) LF   ; the envelope (Section 9.1)
 full-date                  = <full-date, see [RFC 3339], Section 5.6>
-identity-document          = %s"dromas-v1" LF spki
+identity-document          = %s"dromas-identity-v1" LF spki
 implementation-text        = 1*128%x21-7E
 IPv6address                = <IPv6address, see [RFC 3986], Section 3.2.2>
 lowhexdig                  = DIGIT / %x61-66   ; HEXDIG in lowercase
@@ -1834,7 +1850,7 @@ mldsa87-spki               = %x30.82.0A.32.30.0B.06.09.60.86.48.01.65.03.04.03.1
 msg-id                     = 8lowhexdig "-" 4lowhexdig "-" 4lowhexdig "-" 4lowhexdig "-"
                              12lowhexdig   ; the UUID of [RFC 9562], Section 4, in lowercase
 not-after-param            = "not_after" BWS "=" BWS DQUOTE time DQUOTE
-other-spki                 = <a DER SEQUENCE of an AlgorithmIdentifier and a BIT STRING whose OID is not id-ml-dsa-87, see [RFC 5280], Section 4.1.2.7>
+other-spki                 = <a SubjectPublicKeyInfo in DER whose AlgorithmIdentifier's OID is not id-ml-dsa-87, see [RFC 5280], Section 4.1.2.7>
 OWS                        = <OWS, see [RFC 9110], Section 5.6.3>
 padding                    = *"."   ; Section 9.3
 pass-authorization         = %s"dromas-pass" SP

@@ -210,27 +210,40 @@ Each design decision of Dromas beside the standards and deployed systems that ma
 
 ### Address
 
-**Ours** (§4.2): the address is `d_`, then the unpadded base64url SHA-384 of the identity document.
+**Ours** (§4.2): the address is `d_`, then the SHA-384 of the identity document in lowercase base32 without padding, 79 characters with no checksum, compared exactly on the wire; a client lowercases an address that a person gives it.
 
 | System | What it does | Source |
 |---|---|---|
+| RFC 4648 | Base32 is "designed to represent arbitrary sequences of octets in a form that needs to be case insensitive but that need not be human readable"; its alphabet has no 0, 1, 8 or 9 | [RFC 4648](https://www.rfc-editor.org/rfc/rfc4648) §6, read 2026-12-17 |
+| Tor v3 | `base32(PUBKEY \| CHECKSUM \| VERSION) + ".onion"`; torspec: "Base 16 and base 32 are case-insensitive", and DNS compares a name "in a case-insensitive manner" | `tpo/core/torspec` `a4d88d3f` (`rend-spec/encoding-onion-addresses.md`, `intro/conventions.md`), [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035) §2.3.3, read 2026-12-17 |
+| I2P | "{52 chars}.b32.i2p": base32 of the SHA-256 of the destination, with no checksum; the longer b33 form adds one | [naming](https://i2p.net/en/docs/overview/naming/), [b32encrypted](https://i2p.net/en/docs/specs/b32encrypted/), read 2026-12-17 |
+| Bech32: bitcoin, age, Nostr `npub` | "Encoders MUST always output an all lowercase Bech32 string", uppercase in QR codes for alphanumeric mode; base58's mixed case "makes it inconvenient to reliably write down, type on mobile keyboards, or read out loud" | [BIP 173](https://github.com/bitcoin/bips/blob/master/bip-0173.mediawiki) `01b72c1d`, [C2SP age](https://github.com/C2SP/C2SP/blob/main/age.md) `03649646`, [NIP-19](https://github.com/nostr-protocol/nips/blob/master/19.md) `6de9d241`, read 2026-12-17 |
+| IPFS CIDv1 | "The default for CIDv1 is the case-insensitive `base32`", since some browsers lowercase a URL's authority; a multihash, with no checksum of the text | `ipfs/ipfs-docs` `1261c016` (`concepts/content-addressing.md`, `how-to/address-ipfs-on-web.md`), `multiformats/cid` `9eca1c5b`, read 2026-12-17 |
+| did:plc | Base32 of a SHA-256, "lower-case (and should be normalized to lower-case)", with no checksum | `did-method-plc` `9137bfec`, `website/spec/v0.1/did-plc.md`, read 2026-12-17 |
+| CNSA 2.0 | "Any other hashing outside of ML-DSA or ML-KEM MUST use either SHA-384 or SHA-512; SHA-384 SHOULD be used." | [`draft-jenkins-cnsa2-pkix-profile-08`](https://datatracker.ietf.org/doc/html/draft-jenkins-cnsa2-pkix-profile-08) §4, read 2026-12-17 |
 | NIST PQC | Collision search on a 384-bit hash is category 4, on a 256-bit one category 2 | NIST CSRC, evaluation criteria, read 2026-10-30 |
-| JOSE | A key's hash in base64url | [RFC 7638](https://www.rfc-editor.org/rfc/rfc7638) §3.1, read 2026-10-30 |
+| RFC 6920, HPKP, DANE | Hash the SubjectPublicKeyInfo: "the hash SHOULD be calculated over the public key in an X.509 SubjectPublicKeyInfo structure" | [RFC 6920](https://www.rfc-editor.org/rfc/rfc6920) §2, [RFC 7469](https://www.rfc-editor.org/rfc/rfc7469) §2.4, [RFC 6698](https://www.rfc-editor.org/rfc/rfc6698) §2.1.2 selector 1, read 2026-12-17 |
+| JOSE | A key's hash in base64url | [RFC 7638](https://www.rfc-editor.org/rfc/rfc7638) §3, read 2026-12-17 |
 | multibase, Bech32 | A prefix names the form; Bech32's separator is the last `1` | `multiformats/multibase`, [BIP 173](https://github.com/bitcoin/bips/blob/master/bip-0173.mediawiki), read 2026-11-01 |
-| Tor v3 | The key in the name, base32, lowercase, case-insensitive | `tpo/core/torspec` `dd82a2aa`, read 2026-10-21 |
-| OpenSSH, SSHFP, age | Hash the key's wire blob, as parsed | `sshkey.c` `V_10_6_P1`, RFC 4255, age v1.3.2 `agessh.go`, read 2026-10-21 |
+| GitHub tokens | A `_` after the prefix, since "it will reliably select the whole token when you double click on it" | [GitHub blog](https://github.blog/engineering/platform-security/behind-githubs-new-authentication-token-formats/), read 2026-12-17 |
 
 **Where ours differs:**
-- SHA-384, where JOSE and SSHFP ([RFC 4255](https://www.rfc-editor.org/rfc/rfc4255) §3.1.3, RFC 6594, read 2026-10-21) use SHA-256: the address is the one value of a mailbox never renewed.
-- The document is hashed, not the key alone: it is refused unless it is the key's one encoding after a fixed tag line (§4.1), so the two match one to one, and a client that lacks the key's type can still hash it.
-- The delimiter is the first `_`, since a form's name never holds one, where Bech32's alphabet has no `1`.
+- SHA-384, where JOSE, did:plc, I2P and SSHFP ([RFC 4255](https://www.rfc-editor.org/rfc/rfc4255) §3.1.3, RFC 6594, read 2026-10-21) use SHA-256: the address is the one value of a mailbox never renewed, and CNSA 2.0 names SHA-384.
+- The document is hashed, not the key alone: it is the SubjectPublicKeyInfo after a fixed tag line, refused unless it is the key's one encoding (§4.1), so the two match one to one, and a client that lacks the key's type can still hash it.
+- One case on the wire, compared exactly, where Tor and DNS compare in any case: a reader never folds what it reads, and a client folds only what a person gives it, as did:plc normalizes to lowercase.
+- No checksum, where Bech32 and Tor carry one: a mistyped address names no mailbox, so a typo fails safe, as for I2P's b32, CIDs and did:plc.
+- The name of the form is one letter, where multibase's prefix is one character and Bech32's human-readable part is longer: a form is a new address format, and a command line never reads an address as an option.
+- The body has no `-` and its one `_` follows the form's name, so a double click selects the whole address, GitHub's reason for its `_`.
 - The link puts the address in the path, `/to/<address>` (§4.3), as `wa.me` and `t.me` do, where `signal.me` and matrix.to put it after `#`: the page is the mailbox's own server's, which sees every send anyway, served with `Referrer-Policy: no-referrer` (read 2026-10-17).
-- The prefix keeps a command line from reading an address as an option, which bare base64url does one time in 64.
-- Compared case and all: at 66 characters it fits no DNS label (63), so case-insensitivity, which IPFS's base32 serves for a DNS label (`docs.ipfs.tech`, content addressing, read 2026-10-30), buys nothing.
+
+**Rejected:**
+- Base64url: 13 characters shorter, but in mixed case, which BIP 173 finds inconvenient to write down, to type on a phone and to read out loud, and with `-`, at which a double click stops.
+- A checksum, as Bech32's: a mistyped address already fails safe, and a client says when a person's text has the wrong length.
+- Folding on the wire: two texts for one address at a server, in a statement and in an ACL.
 
 ### Identity keys
 
-**Ours** (§4.1): an identity key is ML-DSA-87, and its document is a tag line, then the key's SubjectPublicKeyInfo in DER as RFC 9881 gives it, 2,624 bytes in one encoding, with no key check.
+**Ours** (§4.1): an identity key is ML-DSA-87, and its document is the tag line `dromas-identity-v1`, which names the document's format, then the key's SubjectPublicKeyInfo in DER as RFC 9881 gives it, 2,633 bytes in one encoding, with no key check.
 
 | System | What it does | Source |
 |---|---|---|
@@ -238,11 +251,15 @@ Each design decision of Dromas beside the standards and deployed systems that ma
 | FIPS 204 | `pkDecode` (Algorithm 23) takes every string of a public key's length; ML-DSA-87's is 2,592 bytes (Table 2) | [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), read 2026-12-16 |
 | OpenSSL, Go | Write one key's SubjectPublicKeyInfo as the same bytes | measured 2026-12-16, OpenSSL 4.1.0, Go 1.27.5 |
 | BIP 66 | Strict DER "to make the consensus rules not depend on OpenSSL's signature parsing" | [BIP 66](https://github.com/bitcoin/bips/blob/master/bip-0066.mediawiki), read 2026-10-19 |
+| OpenSSH | A certificate is a key type of its own format's name, `ssh-ed25519-cert-v01@openssh.com` | `openssh-portable` `fe883543`, `PROTOCOL.certkeys`, read 2026-12-17 |
+| in-toto | A statement names its schema and its version: `"_type": "https://in-toto.io/Statement/v1"` | `in-toto/attestation` `e3812a59`, `spec/v1/statement.md`, read 2026-12-17 |
+| MLS | A hash's label names the object it identifies: `RefHash("MLS 1.0 KeyPackage Reference", value)` | [RFC 9420](https://www.rfc-editor.org/rfc/rfc9420) §5.2, read 2026-12-17 |
 
 **Where ours differs:**
 - One encoding, DER, where git's allowed signers and age take re-encodings of a key (read 2026-10-20): two readers must judge one key alike, BIP 66's reason.
 - No key check, where OpenSSH and libsodium refuse small-order Ed25519 keys (openssh-portable `V_10_6_P1`, read 2026-10-21; libsodium `open.c`, read 2026-10-15): FIPS 204 leaves no ML-DSA-87 key to refuse, so one key has one document and one address.
-- A document of another algorithm is `unsupported_key_type`, never malformed, judged by its OID alone (§4.1): a type defined later is an addition (§14).
+- A document of another algorithm is `unsupported_key_type`, never malformed, judged by its OID alone (§4.1): a type defined later is an addition (§14). Its parameters are one element that only its algorithm defines (RFC 5280 §4.1.1.2), so a reader does not read their contents, and an OID's arcs may be of any size.
+- The tag names the identity document's format, never the protocol's version, as in-toto's type and MLS's label name their object: a later version of the protocol leaves every address as it is, and a later format of the document is a new tag beside this one (§14).
 
 ### Signatures
 

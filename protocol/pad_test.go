@@ -203,8 +203,8 @@ func TestShortBodiesAreOneSize(t *testing.T) {
 		bodies []string
 		size   int
 	}{
-		{PostQuantum, []string{"", "no", "yes", "reject", "approve", strings.Repeat("a", 191)}, 10240},
-		{PostQuantum, []string{strings.Repeat("a", 192), strings.Repeat("a", 1215)}, 11264},
+		{PostQuantum, []string{"", "no", "yes", "reject", "approve", strings.Repeat("a", 153)}, 10240},
+		{PostQuantum, []string{strings.Repeat("a", 154), strings.Repeat("a", 1177)}, 11264},
 	} {
 		for _, b := range c.bodies {
 			if got := sizeOf(c.kt, b); got != c.size {

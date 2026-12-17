@@ -1293,7 +1293,7 @@ it is a renewal like dromas prekey renew, with the identity's key here.
 
 Type the mailbox's address in full as the confirmation.`,
 		checked(nargs(1, 1), func(c *cobra.Command, args []string) error {
-			if _, err := protocol.ParseAddress(args[0]); err != nil {
+			if _, err := client.GivenAddress(args[0]); err != nil {
 				return wrong(c, "%s takes this mailbox's address, written in full", c.CommandPath())
 			}
 			return nil
@@ -1302,7 +1302,7 @@ Type the mailbox's address in full as the confirmation.`,
 			if err != nil {
 				return err
 			}
-			if a, _ := protocol.ParseAddress(args[0]); a != b.Address() {
+			if a, _ := client.GivenAddress(args[0]); a != b.Address() {
 				return errors.New("that is not this mailbox's address: nothing was done. The switch takes this mailbox's own address, in full, as its confirmation")
 			}
 			p, err := b.RenewUnderCertificate(c.Context())
@@ -1650,7 +1650,7 @@ publish --record publishes it, and so does a PUT of it to
 
 func (e *cli) publishCmd() *cobra.Command {
 	var record string
-	const how = "dromas revocation publish takes the 66-character address, in full: it is the confirmation, and a revocation cannot be undone"
+	const how = "dromas revocation publish takes the 79-character address, in full: it is the confirmation, and a revocation cannot be undone"
 	c := command("publish [flags] <address>", "revoke this mailbox's address, PERMANENTLY",
 		`Revoke this mailbox's address, PERMANENTLY: nothing undoes it. Type the address
 in full as the confirmation.
@@ -1664,7 +1664,7 @@ unless the server accepted it: run it again.`,
 			}
 			return nil
 		}, func(c *cobra.Command, args []string) error {
-			a, err := protocol.ParseAddress(args[0])
+			a, err := client.GivenAddress(args[0])
 			if err != nil {
 				return errors.New(how)
 			}

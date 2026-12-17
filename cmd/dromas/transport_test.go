@@ -222,7 +222,7 @@ func TestTheBinarysStderrHoldsOnlyItsLines(t *testing.T) {
 // aRoute is a request's route: its method and its path, with an address and a
 // message's id taken out.
 func aRoute(r *http.Request) string {
-	p := regexp.MustCompile(`d_[A-Za-z0-9_-]{64}`).ReplaceAllString(r.URL.Path, "{address}")
+	p := regexp.MustCompile(`d_[a-z2-7]{77}`).ReplaceAllString(r.URL.Path, "{address}")
 	return r.Method + " " + regexp.MustCompile(`[0-9a-f]{64}`).ReplaceAllString(p, "{id}")
 }
 
