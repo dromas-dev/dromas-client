@@ -299,7 +299,7 @@ The address is the SHA-384 of `D`, written in 79 characters: the name of the add
 ```abnf
 address      = address-form "_" 76base32-char base32-final
 address-form = %s"d"   ; the one form this version defines
-base32-char  = %x61-7A / %x32-37   ; RFC 4648 §6's alphabet, in lowercase
+base32-char  = %x61-7A / %x32-37   ; RFC 4648 Section 6's alphabet, in lowercase
 base32-final = %x61 / %x63 / %x65 / %x67 / %x69 / %x6B / %x6D / %x6F
                / %x71 / %x73 / %x75 / %x77 / %x79 / "2" / "4" / "6"
                ; a base32-char whose lowest bit is zero
@@ -1811,7 +1811,7 @@ address-param              = "address" BWS "=" BWS ( address / DQUOTE address DQ
 adopt-key                  = %s"dra1_" ( 1*254( 4base64url-char ) [ 2base64url-char / 3base64url-char ]
                                      / 2base64url-char / 3base64url-char )   ; at most 1,024 bytes
 age-recipient              = %s"age" *bech32-hrp-char "1" 6*bech32-char
-base32-char                = %x61-7A / %x32-37   ; RFC 4648 §6's alphabet, in lowercase
+base32-char                = %x61-7A / %x32-37   ; RFC 4648 Section 6's alphabet, in lowercase
 base32-final               = %x61 / %x63 / %x65 / %x67 / %x69 / %x6B / %x6D / %x6F
                              / %x71 / %x73 / %x75 / %x77 / %x79 / "2" / "4" / "6"
                              ; a base32-char whose lowest bit is zero
