@@ -4,7 +4,6 @@ import (
 	"crypto/mldsa"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -116,30 +115,6 @@ func Certify(o CertifyOptions) (*Certified, error) {
 		return nil, err
 	}
 	return c, nil
-}
-
-// readIdentityKey reads an identity key file away from any mailbox: held to
-// the access a key file keeps (checkKeyFile), and unwrapped by a passphrase
-// where age -p wrapped it.
-func readIdentityKey(file string, passphrase func(string) ([]byte, error)) (*mldsa.PrivateKey, error) {
-	raw, err := os.ReadFile(file) //nolint:gosec // the key file its owner named
-	if err != nil {
-		return nil, fmt.Errorf("the identity key file: %w", err)
-	}
-	if err := checkKeyFile(file); err != nil {
-		return nil, err
-	}
-	if wrapped(raw) {
-		if raw, err = unwrapKey(file, raw, passphrase); err != nil {
-			return nil, err
-		}
-		defer clear(raw)
-	}
-	key, err := protocol.ParseKey(raw)
-	if err != nil {
-		return nil, fmt.Errorf("the identity key file %s: %w", file, err)
-	}
-	return key, nil
 }
 
 // readWorkingKey reads the working key's public key file a mailbox gave its

@@ -151,6 +151,30 @@ func (b *Mailbox) unlockIdentity() (*mldsa.PrivateKey, error) {
 	return key, nil
 }
 
+// readIdentityKey reads an identity key file away from any mailbox: held to
+// the access a key file keeps (checkKeyFile), and unwrapped by a passphrase
+// where age -p wrapped it.
+func readIdentityKey(file string, passphrase func(string) ([]byte, error)) (*mldsa.PrivateKey, error) {
+	raw, err := os.ReadFile(file) //nolint:gosec // the key file its owner named
+	if err != nil {
+		return nil, fmt.Errorf("the identity key file: %w", err)
+	}
+	if err := checkKeyFile(file); err != nil {
+		return nil, err
+	}
+	if wrapped(raw) {
+		if raw, err = unwrapKey(file, raw, passphrase); err != nil {
+			return nil, err
+		}
+		defer clear(raw)
+	}
+	key, err := protocol.ParseKey(raw)
+	if err != nil {
+		return nil, fmt.Errorf("the identity key file %s: %w", file, err)
+	}
+	return key, nil
+}
+
 // maxKeyFile is the most bytes of a key file unwrapKey reads out of the
 // file age wrapped it in: a key file is a few hundred bytes.
 const maxKeyFile = 16 << 10
