@@ -150,17 +150,38 @@ func noRoom(most time.Duration) error {
 const CertificateLifetimeRule = "a certificate lifetime is more than 7 days and an hour (the 7 days a message may wait, and the hour a certificate begins early) and at most 45 days and an hour, in whole seconds"
 
 // certificateLifetime is how long a certificate this mailbox makes runs: the
-// least of protocol.MaxCertificateLifetime, which every verifier holds a
-// certificate to (PROTOCOL.md §5.2), the longest its server takes,
-// max_certificate_lifetime_seconds in its document (§11.18), read once a command, and
-// the owner's Options.CertificateLifetime, and never past protocol.LastDate.
-// A server that serves more than protocol.MaxCertificateLifetime gets no more,
-// and one that names none names 0, under which no certificate is made.
-// A maximum that leaves no room to sign messages, the TTL and the hour a
-// certificate begins before it is made, refuses the certificate (noRoom).
+// least of the longest its server takes (serverCertificateLifetime) and the
+// owner's Options.CertificateLifetime, and never past protocol.LastDate.
 func (b *Mailbox) certificateLifetime(ctx context.Context) (time.Duration, error) {
 	if b.lifetime > 0 {
 		return b.lifetime, nil
+	}
+	life, err := b.serverCertificateLifetime(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if b.certLife > 0 {
+		life = min(life, b.certLife)
+	}
+	if last := protocol.LastDate.Sub(b.now().Add(-protocol.MaxSkew)); life > last {
+		life = last.Truncate(time.Second)
+	}
+	b.lifetime = life
+	return life, nil
+}
+
+// serverCertificateLifetime is the longest a certificate this mailbox's
+// server takes runs: the least of protocol.MaxCertificateLifetime, which
+// every verifier holds a certificate to (PROTOCOL.md §5.2), and
+// max_certificate_lifetime_seconds in its document (§11.18), read once a
+// command. A server that serves more than protocol.MaxCertificateLifetime
+// gets no more, and one that names none names 0, under which no certificate
+// is made. A maximum that leaves no room to sign messages, the TTL and the
+// hour a certificate begins before it is made, refuses the certificate
+// (noRoom).
+func (b *Mailbox) serverCertificateLifetime(ctx context.Context) (time.Duration, error) {
+	if b.serverLifetime > 0 {
+		return b.serverLifetime, nil
 	}
 	var d struct { // the one member read; every other, of any form, is ignored (RFC 7493 §4.2)
 		MaxCertificateLifetime uint64 `json:"max_certificate_lifetime_seconds"`
@@ -172,16 +193,10 @@ func (b *Mailbox) certificateLifetime(ctx context.Context) (time.Duration, error
 	if d.MaxCertificateLifetime < uint64(life/time.Second) {
 		life = time.Duration(d.MaxCertificateLifetime) * time.Second //nolint:gosec // bounded above
 	}
-	if b.certLife > 0 {
-		life = min(life, b.certLife)
-	}
 	if life <= protocol.TTL+protocol.MaxSkew {
 		return 0, noRoom(life)
 	}
-	if last := protocol.LastDate.Sub(b.now().Add(-protocol.MaxSkew)); life > last {
-		life = last.Truncate(time.Second)
-	}
-	b.lifetime = life
+	b.serverLifetime = life
 	return life, nil
 }
 

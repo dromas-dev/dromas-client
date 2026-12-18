@@ -197,9 +197,11 @@ type Mailbox struct {
 	// noLists is set by an Init that restored the mailbox with none of its
 	// allowed and blocked files ([Mailbox.RestoredWithoutLists]).
 	noLists bool
-	// lifetime is how long a certificate this mailbox makes runs, read from its
-	// server's document once a command (certificateLifetime); zero until then.
-	lifetime time.Duration
+	// lifetime is how long a certificate this mailbox makes runs, and
+	// serverLifetime the longest its server takes, each read from its
+	// server's document once a command (certificateLifetime,
+	// serverCertificateLifetime); zero until then.
+	lifetime, serverLifetime time.Duration
 	// certLife is Options.CertificateLifetime.
 	certLife time.Duration
 	// unsafeInbox and unsafeState are Options.UnsafeInboxPermissions and

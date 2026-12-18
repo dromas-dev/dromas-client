@@ -240,9 +240,9 @@ func lockedFinished[T any](ctx context.Context, b *Mailbox, f func() (T, error))
 	if err != nil {
 		return v, err
 	}
-	b.ended, b.lifetime = nil, 0
+	b.ended, b.lifetime, b.serverLifetime = nil, 0, 0
 	defer func() {
-		b.ended, b.lifetime = nil, 0
+		b.ended, b.lifetime, b.serverLifetime = nil, 0, 0
 		b.forgetIdentity()
 		if e := release(); err == nil {
 			err = e

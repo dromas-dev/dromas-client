@@ -164,8 +164,9 @@ func TestACertificateForARequestMadeBeforeARevocationOnlyItsServerHoldsIsRefused
 		t.Fatal(err)
 	}
 	publish(t, e, &protocol.Revocations{Identity: b.Identity().Document(), RevokedCertificates: rc.Statement(), RevokedCertificatesSignature: rsig})
-	serial := protocol.SerialAt(e.clock.Now(), r.LowestSerial-1)
-	p, err := b.InstallCertificate(t.Context(), certify(t, holder, r))
+	c := certify(t, e, holder, r)
+	serial := c.serial(t)
+	p, err := c.install(t.Context(), b)
 	var refused *client.RefusedError
 	if !errors.As(err, &refused) || !strings.Contains(err.Error(), "revoked certificates above those the request knew of") {
 		t.Fatalf("an install under a request's working key made before a revocation: %+v, %v; want its refusal", p, err)
@@ -176,9 +177,10 @@ func TestACertificateForARequestMadeBeforeARevocationOnlyItsServerHoldsIsRefused
 }
 
 // A certificate that runs longer than its server takes, though no longer
-// than the protocol's maximum, as one requested before the server's maximum
-// shrank, installs; the server refuses the renewal under it, and recv renews
-// on under the certificate in use (PROTOCOL.md §12.7; #939 item 11).
+// than the protocol's maximum, as one made for a request before the server's
+// maximum shrank, is refused at the install, which reads the server's maximum
+// again, and nothing of it is kept; recv renews on under the certificate in
+// use (PROTOCOL.md §12.7).
 func TestACertificateLongerThanItsServerTakesLeavesRecvRenewingUnderTheOneInUse(t *testing.T) {
 	t.Parallel()
 	e := newWorkEnv(t)
@@ -189,10 +191,15 @@ func TestACertificateLongerThanItsServerTakesLeavesRecvRenewingUnderTheOneInUse(
 	if err != nil {
 		t.Fatal(err)
 	}
+	c := certify(t, e, holder, r)
 	e.srv.SetPolicy(protocol.ServerDocument{MaxCertificateLifetime: uint64((30*24*time.Hour + time.Hour) / time.Second)})
-	p, err := b.InstallCertificate(t.Context(), certify(t, holder, r))
-	if code := client.Code(err); code != protocol.CodeCertificateLifetimeTooLong {
-		t.Fatalf("an install of a 40-day certificate at a 30-day server: %+v, %v; want its server's %s", p, err, protocol.CodeCertificateLifetimeTooLong)
+	p, err := c.install(t.Context(), b)
+	var refused *client.RefusedError
+	if !errors.As(err, &refused) || !strings.Contains(err.Error(), "--lifetime") {
+		t.Fatalf("an install of a 40-day certificate at a 30-day server: %+v, %v; want its refusal", p, err)
+	}
+	if exists(workFile(b, c.serial(t), ".cert")) {
+		t.Errorf("the refused certificate %d is kept", c.serial(t))
 	}
 	e.clock.Add(25 * time.Hour)
 	if res := receive(t, b); res.RenewErr != nil || res.Renewed == nil || res.Renewed.Rank != first {
@@ -201,27 +208,25 @@ func TestACertificateLongerThanItsServerTakesLeavesRecvRenewingUnderTheOneInUse(
 }
 
 // The owner's certificate lifetime is for the certificates the mailbox
-// makes: a certificate requested for longer, before the owner's lifetime was
-// set lower, within what the server takes, installs (PROTOCOL.md §7).
+// makes: one its holder made longer, within what the server takes, installs,
+// and the request names the server's maximum, not the owner's lifetime
+// (PROTOCOL.md §7).
 func TestACertificateLongerThanTheOwnersLifetimeButNotTheServersInstalls(t *testing.T) {
 	t.Parallel()
 	e := newWorkEnv(t)
 	b, holder, _ := keptElsewhere(t, e)
 	opt := e.opts()
-	opt.CertificateLifetime = 30 * 24 * time.Hour
+	opt.CertificateLifetime = 20 * 24 * time.Hour
 	x, err := client.Open(b.Dir(), opt)
 	if err != nil {
 		t.Fatal(err)
 	}
 	r, err := x.RequestCertificate(t.Context())
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || r.Lifetime != int64(protocol.MaxCertificateLifetime/time.Second) {
+		t.Fatalf("the request: %+v, %v", r, err)
 	}
-	opt.CertificateLifetime = 20 * 24 * time.Hour
-	if x, err = client.Open(b.Dir(), opt); err != nil {
-		t.Fatal(err)
-	}
-	if p, err := x.InstallCertificate(t.Context(), certify(t, holder, r)); err != nil || p.Rank != requestSerial(t, r) {
+	c := certifyAt(t, holder, r, protocol.SerialAt(e.clock.Now(), r.LowestSerial-1), e.clock.Now(), 30*24*time.Hour)
+	if p, err := c.install(t.Context(), x); err != nil || p.Rank != c.serial(t) {
 		t.Fatalf("an install of a 30-day certificate where the owner's lifetime is 20 days: %+v, %v", p, err)
 	}
 }
@@ -287,13 +292,16 @@ func TestARequestsLowestSerialIsAboveEveryCertificateSerialTheMailboxKnowsOf(t *
 			if err != nil {
 				t.Fatal(err)
 			}
-			serial := requestSerial(t, r)
-			file := filepath.Join(t.TempDir(), "request.cert.sig")
-			if err := os.WriteFile(file, certify(t, holder, r), 0o600); err != nil {
+			c := certify(t, e, holder, r)
+			file := filepath.Join(t.TempDir(), "request.cert")
+			if err := os.WriteFile(file, c.statement, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file+".sig", c.sig, 0o600); err != nil {
 				t.Fatal(err)
 			}
 			crashTo(t, e, b.Dir(), "cert install", "certificate installed", file)
-			return serial
+			return c.serial(t)
 		}},
 		{"a certificate its server serves", func(t *testing.T, e *env, b *client.Mailbox, holder forge.Signer) uint64 {
 			stranger, err := mldsa.GenerateKey(mldsa.MLDSA87())

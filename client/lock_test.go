@@ -85,8 +85,8 @@ func TestEveryCommandWaitsForTheLock(t *testing.T) {
 			if c.name == "InstallCertificate" {
 				// A certificate for a request made first, which its identity, here,
 				// makes.
-				line := requestedCertificate(t, e, x)
-				f = func() error { _, err := x.InstallCertificate(t.Context(), line); return err }
+				c := requestedCertificate(t, e, x)
+				f = func() error { _, err := c.install(t.Context(), x); return err }
 			}
 			release := holdState(t, a) // another command's
 			done := make(chan error, 1)
@@ -359,7 +359,7 @@ func waits(b, c *client.Mailbox, rec *protocol.Revocations, opt client.Options) 
 			return err
 		},
 		"RequestCertificate": func(ctx context.Context) error { _, err := b.RequestCertificate(ctx); return err },
-		"InstallCertificate": func(ctx context.Context) error { _, err := b.InstallCertificate(ctx, nil); return err },
+		"InstallCertificate": func(ctx context.Context) error { _, err := b.InstallCertificate(ctx, nil, nil); return err },
 		"Send":               func(ctx context.Context) error { _, err := b.Send(ctx, c.Address(), "waits"); return err },
 		"SendWith": func(ctx context.Context) error {
 			_, err := b.SendWith(ctx, c.Address(), "waits", client.Fields{})
@@ -698,11 +698,11 @@ func TestStatusWaitsForACommandThatWrites(t *testing.T) {
 
 // requestedCertificate is a request mailbox b makes, under a certificate,
 // and the certificate its identity, here, makes for it, as its holder would.
-func requestedCertificate(t *testing.T, e *env, b *client.Mailbox) []byte {
+func requestedCertificate(t *testing.T, e *env, b *client.Mailbox) issued {
 	t.Helper()
 	r, err := b.RequestCertificate(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return certify(t, identityKey(t, b), r)
+	return certify(t, e, identityKey(t, b), r)
 }

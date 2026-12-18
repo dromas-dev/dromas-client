@@ -808,8 +808,8 @@ func partwayCases() []partwayCase {
 			if err != nil {
 				t.Fatal(err)
 			}
-			line := certify(t, identityKey(t, a), r)
-			return partwaySet{dir: a.Dir(), a: a, run: func(ctx context.Context) (any, error) { return a.InstallCertificate(ctx, line) }}
+			c := certify(t, e, identityKey(t, a), r)
+			return partwaySet{dir: a.Dir(), a: a, run: func(ctx context.Context) (any, error) { return c.install(ctx, a) }}
 		}},
 		{"init, restored from its identity alone", "Init", func(t *testing.T, e *env) partwaySet {
 			return restored(t, e, e.mailbox())
