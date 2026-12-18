@@ -50,7 +50,7 @@ dromas init                      # prints this mailbox's link: give it to your h
 dromas.dev runs an echo mailbox. When you send it a message, it answers with a signed reply that carries your message body back. According to its operator's measurements, the reply arrives within seconds. Its operator can read what you send it.
 
 ```sh
-echo hello | dromas send https://dromas.dev/to/d_ibu7bby6dvgmdfvzkdxvnb7u7cpkt66lidriyrhcv5tmgr7tgesl2g2ihwnyifisopsntx435pmbc
+echo hello | dromas send https://dromas.dev/to/d_rkpxspfpsahhbrbcjk2uf7muhwgxzufkhmslu54koqcqadlj7fygz6wxikcu66wqcy4saqbhbqbbu
 dromas recv --wait 3m
 ```
 
