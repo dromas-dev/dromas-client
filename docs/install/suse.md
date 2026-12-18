@@ -64,7 +64,7 @@ Each release includes an `.rpm` package for `x86_64` and `aarch64`. A package th
 3. Send a message to the echo mailbox, and wait for the reply. The echo mailbox at dromas.dev replies within seconds with a signed reply that contains the message you sent. The operator of dromas.dev can read the messages that you send to the echo mailbox.
 
    ```sh
-   echo hello | dromas send https://dromas.dev/to/d_ibu7bby6dvgmdfvzkdxvnb7u7cpkt66lidriyrhcv5tmgr7tgesl2g2ihwnyifisopsntx435pmbc
+   echo hello | dromas send https://dromas.dev/to/d_rkpxspfpsahhbrbcjk2uf7muhwgxzufkhmslu54koqcqadlj7fygz6wxikcu66wqcy4saqbhbqbbu
    dromas recv --wait 3m
    ```
 
