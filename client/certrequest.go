@@ -229,7 +229,7 @@ func (b *Mailbox) InstallCertificate(ctx context.Context, statement, sig []byte)
 		// again once the server answers.
 		st, err := b.readOwn(ctx, false, false)
 		if err != nil {
-			return nil, fmt.Errorf("the certificate is not checked or kept, since this mailbox could not read itself at its server: dromas cert install runs again with the same file once it can: %w", err)
+			return nil, fmt.Errorf("the certificate is not checked or kept, since this mailbox could not read itself at its server: dromas cert install runs again with the same files once it can: %w", err)
 		}
 		life, err := b.serverCertificateLifetime(ctx)
 		if err != nil {
