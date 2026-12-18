@@ -58,13 +58,16 @@ Each design decision of Dromas beside the standards and deployed systems that ma
 
 ### Working keys
 
-**Ours** (§5, §7): the identity signs for its mailbox itself, or signs a certificate statement of a working key, which signs in its place; a verifier takes both; a certificate runs up to the lesser of its server's maximum and the protocol's, 45 days and the hour, every verifier enforces the protocol's, and validity is judged at the verifier's clock.
+**Ours** (§5, §7, §12.7): the identity signs for its mailbox itself, or signs a certificate statement of a working key, which signs in its place; a verifier takes both; a certificate runs up to the lesser of its server's maximum and the protocol's, 45 days and the hour, every verifier enforces the protocol's, and validity is judged at the verifier's clock; an identity kept elsewhere makes each certificate where it is kept, from the working key's public key, numbered and dated by its own clock.
 
 | System | What it does | Source |
 |---|---|---|
 | Signal | The identity key signs the signed prekey itself | [X3DH](https://signal.org/docs/specifications/x3dh/) §3.2, read 2026-10-31 |
 | OpenPGP | Takes signatures by the primary key and by a signing subkey; "A revoked subkey is not to be used" | [RFC 9580](https://www.rfc-editor.org/rfc/rfc9580) §5.2.1.12, §5.2.3.29, read 2026-10-31 |
-| Tor relays | The master identity key signs only a medium-term signing key, so that it can be kept offline | [Tor spec](https://spec.torproject.org/tor-spec/relay-keys.html), read 2026-10-31 |
+| Tor relays | The master identity key signs only a medium-term signing key, so that it can be kept offline; `tor --keygen`, run where the master key is, makes the signing key and its certificate | [Tor spec](https://spec.torproject.org/tor-spec/relay-keys.html), read 2026-10-31; [tor(1)](https://gitlab.torproject.org/tpo/core/tor/-/blob/main/doc/man/tor.1.txt), read 2026-12-18 |
+| OpenSSH | `ssh-keygen -s ca_key`: "Certify (sign) a public key using the specified CA key", with the serial (`-z`) and the validity (`-V`) set by the signer | [ssh-keygen(1)](https://github.com/openssh/openssh-portable/blob/master/ssh-keygen.1), read 2026-12-18 |
+| OpenSSL | `openssl ca` builds the certificate on the CA's side, with its own serial file and dates: `-days`, "The number of days from today to certify the certificate for" | [openssl-ca(1)](https://github.com/openssl/openssl/blob/master/doc/man1/openssl-ca.pod.in), read 2026-12-18 |
+| GnuPG | `--sign-key`: "Signs a public key with your secret key" | [gpg.texi](https://github.com/gpg/gnupg/blob/master/doc/gpg.texi), read 2026-12-18 |
 | Let's Encrypt | 90-day certificates "will be cut in half to 45 days by 2028" | [Let's Encrypt](https://letsencrypt.org/2025/12/02/from-90-to-45), read 2026-10-31 |
 | Apple | "Connections to TLS servers violating these new requirements will fail": no certificate over 398 days | [Apple](https://support.apple.com/en-us/102028), read 2026-11-25 |
 
@@ -77,6 +80,7 @@ Each design decision of Dromas beside the standards and deployed systems that ma
 - The certificate is a statement of six lines that the identity signs (§7), the form of every other signed object here, not an OpenSSH certificate: OpenSSH has no pure ML-DSA key type (§ Signatures).
 
 **Rejected:**
+- The mailbox writing the statement for an identity kept elsewhere to sign as given: in each system above the signer's own tool makes the certificate, and a statement signed as given lets whoever holds the mailbox choose the serial and the dates, or hand over another kind of statement under the same key.
 - An X.509 certificate, which RFC 9881 defines for ML-DSA ([RFC 9881](https://www.rfc-editor.org/rfc/rfc9881) §2, read 2026-12-16): every verifier would parse an ASN.1 structure with optional fields and extensions ([RFC 5280](https://www.rfc-editor.org/rfc/rfc5280) §4.1, read 2026-12-16) to certify one key for one address.
 
 ### Certificate serials
