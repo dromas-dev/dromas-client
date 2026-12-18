@@ -2,10 +2,14 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/dromas-dev/dromas-client/protocol"
 )
 
 // RemoveInbox deletes the files it is named and, with each, the records of
@@ -75,5 +79,30 @@ func TestRemoveInboxDeletesTheFileAndItsHandlingRecords(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The line inbox/ and held/ keep, and recv prints, carries none of what proved
+// the sender: not the identity document, nor a certificate and its signature,
+// which prove nothing once the message's own signature is gone.
+func TestTheKeptLineCarriesNothingThatProvedItsSender(t *testing.T) {
+	t.Parallel()
+	env := &protocol.Envelope{
+		Body:                 json.RawMessage(`"hello"`),
+		Identity:             []byte("an identity document"),
+		Certificate:          []byte("a certificate"),
+		CertificateSignature: []byte("its signature"),
+	}
+	line, err := keptLineOf(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, member := range []string{`"identity"`, `"certificate"`, `"certificate_signature"`} {
+		if strings.Contains(string(line), member) {
+			t.Fatalf("the kept line carries %s: %s", member, line)
+		}
+	}
+	if env.Certificate == nil || env.Identity == nil {
+		t.Fatal("keptLineOf changed the envelope it was given")
 	}
 }
