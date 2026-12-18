@@ -1,14 +1,16 @@
 ## dromas cert install
 
-check the certificate of the last request, and renew under it
+check a certificate of the last request's working key, and renew under it
 
 ### Synopsis
 
-Check the signature in the file, as openssl pkeyutl writes one when the
-request's command signs the certificate of the request dromas cert request
-printed last, and publish a new prekey under that certificate. The certificate is checked by every rule a
-verifier holds it to, for this mailbox's working key, at a serial no lower than
-the request's.
+Check the certificate in the two files, its statement and the identity's
+signature over it, as dromas cert sign writes them for the working key of the
+request dromas cert request printed last, and publish a new prekey under that
+certificate. The certificate is checked by every rule a verifier holds it to,
+for this mailbox's address and the request's working key, at a serial no lower
+than the request's lowest_serial, and for a lifetime no longer than the
+server's maximum.
 
 A certificate that began less than an hour ago is refused until that hour has
 passed. A certificate is refused, too, where the identity has revoked
@@ -16,7 +18,7 @@ certificates since the request was made, wherever the revocation was
 published: make a new request then.
 
 ```
-dromas cert install <file>
+dromas cert install <certificate file> <signature file>
 ```
 
 ### Options
@@ -46,5 +48,5 @@ dromas cert install <file>
 
 ### SEE ALSO
 
-* [dromas cert](dromas_cert.md)	 - this mailbox's certificates: switch, request, install, revoke-earlier, publish-revoked
+* [dromas cert](dromas_cert.md)	 - this mailbox's certificates: switch, request, sign, install, revoke-earlier, publish-revoked
 

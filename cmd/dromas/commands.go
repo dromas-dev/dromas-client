@@ -1439,7 +1439,7 @@ certificate_signs_messages_until.`, protocol.TTL/(24*time.Hour)),
 func (e *cli) signCmd() *cobra.Command {
 	var serial uint64
 	var lifetime string
-	c := command("sign <public key file>", "certify a working key with the identity, where the identity is kept",
+	c := command("sign --identity-file <file> <public key file>", "certify a working key with the identity, where the identity is kept",
 		fmt.Sprintf(`Certify the working key in the public key file, the request.pub that dromas
 cert request names, with the identity key file that --identity-file names, and
 print a "certificate_signed" line. Run it on the machine where the identity is
