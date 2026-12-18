@@ -1,6 +1,6 @@
 # The Dromas Protocol, version 1
 
-**Status: draft.** Nothing here is final until version 1 is declared stable. The open issues of this repository and of dromas-server must be settled first.
+**Status: draft.** Nothing here is final until version 1 is declared stable, except the identity document and the address (Section 14). The open issues of this repository and of dromas-server must be settled first.
 
 ## 1. Introduction
 
@@ -381,7 +381,7 @@ A signed object names its signer, and a verifier finds the signer's key by that 
 
 To verify the signature on a prekey statement, a pass or a message, a verifier MUST apply the following steps. The inputs are the signature, the signed bytes, the identity document of the mailbox that signed, the signer as the signed object names it (Section 5.2), the certificate where that signer is a certificate, and the verifier's clock. If any step fails, the verifier refuses the signature. A verifier MAY check in another order only where each signature gets the same result, and a refused signature the same reason.
 
-1. Check that the signature is exactly the length of the key's type's signatures (Section 3.2): the identity key's type, or the type of the working key on the certificate's line 6. For ML-DSA-87 that is 4,627 bytes.
+1. Check that the signature is exactly the length of the key's type's signatures (Section 3.2): the identity key's type, or the type of the working key on the certificate's line 6. For ML-DSA-87 that is 4,627 bytes. A verifier refuses here a key of a type that it does not verify.
 2. If the signed object names the identity, the key is the identity key, the key of the identity document. Skip to step 4.
 3. Otherwise the signer is the certificate. Check the certificate by every rule of Section 7, including the identity's signature on the certificate. Where the signed object names a rank, check that the certificate serial is that rank. Of those rules, check `valid after` ≤ now < `valid before` last. The key is the working key that the certificate certifies.
 4. Verify the signature over the signed bytes, under the key (Section 3.2).
@@ -926,7 +926,7 @@ This table gives the answer to each call in each state, for a call that the call
 
 ### 11.7. Register
 
-A registration, `PUT /v1/<A>`, carries `identity`, `prekey` and `prekey_signature` (the exact bytes of each, in base64). Where the prekey statement's rank is not 0, the registration also carries the prekey statement's certificate in `certificate` and `certificate_signature` (Section 5.2). The registration carries a pass by the signer of that prekey statement. The mailbox is in use at once.
+A registration, `PUT /v1/<A>`, carries `identity`, `prekey` and `prekey_signature` (the exact bytes of each, in base64). Where the prekey statement's rank is not 0, the registration also carries the prekey statement's certificate in `certificate` and `certificate_signature` (Section 5.2). The registration carries a pass by the signer of that prekey statement or by the identity. The mailbox is in use at once.
 
 The server checks:
 
@@ -1176,7 +1176,7 @@ A mailbox may belong to one account at its server. The protocol fixes how a mail
 
 ### 11.17. Versions
 
-- **Every request names the version of the protocol that the client implements, in `Dromas-Version`.** The value has the form `policy-version`: a major and a minor. A major of `0` marks a version before version 1 is declared. The client's own release goes in `User-Agent` (RFC 9110 §10.1.5), outside the protocol.
+- **Every request names the version of the protocol that the client implements, in `Dromas-Version`.** The value has the form `policy-version`: a major and a minor. A major of `0` marks a version before version 1 is declared. Until version 1 is declared, that version is the major and minor of the reference client's release, which a server's document names as `latest_version` (Section 11.18); from the declaration it is `1.0`. The client's own release goes in `User-Agent` (RFC 9110 §10.1.5), outside the protocol.
 
   ```abnf
   policy-version = version-number "." version-number
@@ -1302,7 +1302,7 @@ A client drains its mailbox: it lists (Section 11.11), fetches the message of ea
    - The document is base64, and has the form of Section 4.1 (`invalid_identity`).
    - `from` MUST be the document's hash (`sender_mismatch`).
    - The reader refuses a well-formed document whose hash is `from` and whose key type the reader does not verify, as `unsupported_key_type`.
-   - The envelope carries both of `certificate` and `certificate_signature`, each a base64 string, or neither (Section 9.1). A `certificate` or `certificate_signature` of any other JSON type, or a string that is not base64, is refused as `invalid_signature`, and so is a certificate whose line 6 is not the base64 of an `spki` (Section 4.1).
+   - The envelope carries both of `certificate` and `certificate_signature`, each a base64 string, or neither (Section 9.1). A `certificate` or `certificate_signature` of any other JSON type, or a string that is not base64, is refused as `invalid_signature`, and so is a certificate that is not six lines under the tag `dromas-cert-v1`, or whose line 6 is not the base64 of an `spki` (Section 4.1).
    - The reader refuses a certificate whose working key is of a type that the reader does not verify, as `unsupported_key_type`.
    - After line 1, the plaintext holds a whole signature of the signer's key type: the identity's type, or the type of the working key on the certificate's line 6 (Section 9.2) (`malformed_message`).
 
@@ -1321,6 +1321,8 @@ A client drains its mailbox: it lists (Section 11.11), fetches the message of ea
    | 6 | `sent_at` is no more than the skew allowance ahead of this mailbox's clock | `message_not_yet_valid` |
 
    A `from` or `to` that is absent or `null` names no address: it is refused as a mismatch, `sender_mismatch` at check 4 or `recipient_mismatch` at row 3, not at row 1.
+
+   A `from` of any other JSON type than a string is refused at check 4, as `invalid_envelope`.
 
 7. **Check 7, revocation.** The reader follows three steps, in this order:
    1. **What the reader keeps comes first, with no call.** A kept revocation of the sender's address (Section 12.5) refuses the message as `sender_revoked`, now and for every later message from that address (Section 10.1). A kept revocation of the sender's certificates that covers the signer (Section 5.1) refuses the message as `certificate_revoked`.
@@ -1735,7 +1737,7 @@ Dromas protects a message's content from everyone but the message's recipient. D
 ### 15.10. Post-quantum
 
 - **Content is protected against harvest-now-decrypt-later, because every prekey is post-quantum.** Against a quantum computer, that protection rests on ML-KEM-768 and SHA3-256 [X-Wing].
-- **Every signature is ML-DSA-87:** every identity key and every working key (Section 3.1). ML-DSA-87 is the signature algorithm of NSA's CNSA 2.0 suite, which names "ML-DSA-87 [FIPS204] for signing" ([CNSA2-PKIX], Section 3), and is at NIST's security category 5 (FIPS 204 Table 1).
+- **Every signature is ML-DSA-87:** every identity key and every working key (Section 3.1). ML-DSA-87 is CNSA 2.0's general-purpose signature algorithm, "ML-DSA-87 [FIPS204] for signing" ([CNSA2-PKIX], Section 3), and is at NIST's security category 5 (FIPS 204 Table 1).
 - **Content is encrypted with ML-KEM-768, at category 3 [FIPS 203], so this protocol as a whole makes no claim to CNSA 2.0.**
 - **Against an active attacker, future content rests on the signature too.** An attacker that can forge an ML-DSA-87 signature signs prekey statements in a mailbox's name, with an `mlkem768x25519` recipient of the attacker's own, X25519 half included, and senders encrypt to those prekey statements. The X25519 half protects only ciphertext that a passive attacker records.
 - **There is no recovery key.** A break of ML-DSA-87 means every mailbox makes a new identity, and every peer learns the new address out of band, as it learned the old one (Section 15.1). The new identity is of another key type (Section 14). Every client verifies ML-DSA-87 (Section 4.1), so a protocol without it is a new version.
@@ -1743,7 +1745,7 @@ Dromas protects a message's content from everyone but the message's recipient. D
 
 ## 16. Test vectors
 
-`testdata/vectors/` has the conformance vectors: scenarios, each one file or the files that share one name, and the fixtures that scenarios share, such as mailboxes A, B, and C. `testdata/vectors/README.md` gives each scenario's expected outcome, describes the vectors' format, and says how each vector is checked. A conforming client meets every vector of the parts it implements. The crypto and container vectors are checked by `age`, `openssl` and other tools written outside this project. The keys of the crypto and container vectors are published test keys. The vectors' signatures are made with the deterministic variant of ML-DSA (FIPS 204 Section 3.4), so that a vector made again has the same bytes; a verifier verifies them as it verifies a hedged signature (Section 3.2).
+`testdata/vectors/` has the conformance vectors: scenarios, each one file or the files that share one name, and the fixtures that scenarios share, such as mailboxes A and B. `testdata/vectors/README.md` gives each scenario's expected outcome, describes the vectors' format, and says how each vector is checked. A conforming client meets every vector of the parts it implements. The crypto and container vectors are checked by `age`, `openssl` and other tools written outside this project. The keys of the crypto and container vectors are published test keys. The vectors' signatures are made with the deterministic variant of ML-DSA (FIPS 204 Section 3.4), so that a vector made again has the same bytes; a verifier verifies them as it verifies a hedged signature (Section 3.2).
 
 <!-- vale off -->
 ## 17. References

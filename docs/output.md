@@ -67,7 +67,7 @@ The `code` member of a `refused` line or an `error` line names the check that fa
 | Code | Check that failed |
 |---|---|
 | `decrypt_error` | The message isn't encrypted to a prekey that this mailbox holds, or isn't encrypted to exactly one recipient of a prekey's type, as every server requires of a send |
-| `malformed_message` | The decrypted content isn't an envelope line followed by a signature block |
+| `malformed_message` | The decrypted content isn't an envelope line followed by a whole signature |
 | `invalid_envelope` | The envelope isn't UTF-8 JSON: one object with no key given twice, at version 1, with a body, a `msg_id`, and a `sent_at` |
 | `invalid_identity` | The envelope carries no identity document, or carries one that breaks its format |
 | `unsupported_key_type` | The sender's identity, or the working key that it certified, has a key type that this client doesn't verify |

@@ -280,7 +280,7 @@ Each design decision of Dromas beside the standards and deployed systems that ma
 | MLS | The label in the signed content: `"MLS 1.0 " + Label` | [RFC 9420](https://www.rfc-editor.org/rfc/rfc9420) §5.1.2, read 2026-12-16 |
 
 **Where ours differs:**
-- Pure ML-DSA-87, where OpenSSH's ML-DSA types pair it with a classical key: OpenSSH defines no pure ML-DSA type, FIPS 204 and RFC 9881 are final standards that stock OpenSSL 3.5 and later signs and verifies, and CNSA 2.0 names ML-DSA-87 for signing.
+- Pure ML-DSA-87, where OpenSSH's ML-DSA types pair it with a classical key: OpenSSH defines no pure ML-DSA type, FIPS 204 and RFC 9881 are final standards that stock OpenSSL 3.5 and later signs and verifies, and ML-DSA-87 is CNSA 2.0's general-purpose signature algorithm.
 - The empty context string, where FIPS 204 lets an application set one: RFC 9881 leaves it empty, and each statement's tag line and address say what a signature is for, as MLS puts its label in the content.
 - Hedged, as FIPS 204's default, but the test vectors, which OpenSSL signs deterministically so that a vector made again has the same bytes: a verifier verifies both alike (§3.2, §16).
 - One length and no rule on a signature's form, since ML-DSA is SUF-CMA: no party without the key turns one signature into another, and nothing rests on a signature's bytes (§15.4).
@@ -312,7 +312,7 @@ Each design decision of Dromas beside the standards and deployed systems that ma
 |---|---|---|
 | Signal | "Authentication in PQXDH is not quantum-secure." | PQXDH revision 3 §4.1, read 2026-11-24 |
 | OpenSSH | `mlkem768x25519-sha256` the default from 10.0, and from 10.1 a warning "when a non post-quantum key agreement scheme is selected"; ML-DSA keys only in composites with a classical key | [openssh.org/pq.html](https://www.openssh.org/pq.html), read 2026-11-25; [`ssh-keygen(1)`](https://man.openbsd.org/ssh-keygen.1), read 2026-12-16 |
-| CNSA 2.0 | ML-DSA-87 for signing (§ Signatures) | `draft-jenkins-cnsa2-pkix-profile-08` §3, read 2026-12-16 |
+| CNSA 2.0 | ML-DSA-87, its general-purpose signature algorithm (§ Signatures) | `draft-jenkins-cnsa2-pkix-profile-08` §3, read 2026-12-16 |
 
 **Where ours differs:**
 - No classical prekey, where OpenSSH falls back to a classical exchange: every client reads the hybrid.

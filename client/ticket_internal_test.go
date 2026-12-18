@@ -37,14 +37,14 @@ func ticketServer(t *testing.T, maxVersion uint16) *httptest.Server {
 }
 
 // ticketServerOn is ticketServer listening on addr, or on httptest's own
-// address where addr is empty.
+// address where addr is empty. The test skips where addr cannot be listened on.
 func ticketServerOn(t *testing.T, addr string, maxVersion uint16) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	if addr != "" {
 		l, err := net.Listen("tcp", addr)
 		if err != nil {
-			t.Fatal(err)
+			t.Skipf("this machine cannot listen on %s: %v", addr, err)
 		}
 		_ = srv.Listener.Close()
 		srv.Listener = l

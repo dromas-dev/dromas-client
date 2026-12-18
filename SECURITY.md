@@ -107,7 +107,7 @@ Each entry is a security question that's already decided. Under the entry, where
   - This is the trade-off that lets a program verify who sent each message that it acts on. The server keeps no signatures, and can prove nothing about who sent what.
 - A verified signature proves who sent a message, but doesn't prove that the message is safe to obey (§15.9).
 - Every signature is ML-DSA-87, and there is no recovery key, so a break of ML-DSA-87 means a new identity, and a new address, for every mailbox (§15.10).
-  - ML-DSA-87 is the signature algorithm of NSA's CNSA 2.0 suite, at NIST's security category 5. A message's encryption doesn't rest on the signature, so a message sent before such a break stays confidential.
+  - ML-DSA-87 is CNSA 2.0's general-purpose signature algorithm, at NIST's security category 5. A message's encryption doesn't rest on the signature, so a message sent before such a break stays confidential.
 
 **The mailbox's own machine**
 - If a mailbox loses its state, or restores an older copy of its state, a server can deliver a message again that the mailbox already accepted (§15.9; #784).

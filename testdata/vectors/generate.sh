@@ -378,6 +378,7 @@ case_env accept-group-of-one "{$H,\"sent_at\":\"$NOW\",\"msg_id\":\"$MSG_ID\",\"
 case_env accept-group-null "{$H,\"sent_at\":\"$NOW\",\"msg_id\":\"$MSG_ID\",\"body\":\"hello\",\"group\":null}" "$A" "$B"
 case_env refuse-group-not-an-array "{$H,\"sent_at\":\"$NOW\",\"msg_id\":\"$MSG_ID\",\"body\":\"hello\",\"group\":\"$A\"}" "$A" "$B"
 case_env refuse-group-member-not-an-address "{$H,\"sent_at\":\"$NOW\",\"msg_id\":\"$MSG_ID\",\"body\":\"hello\",\"group\":[\"$A\",\"$B\",5]}" "$A" "$B"
+case_env refuse-group-member-null "{$H,\"sent_at\":\"$NOW\",\"msg_id\":\"$MSG_ID\",\"body\":\"hello\",\"group\":[\"$A\",\"$B\",null]}" "$A" "$B" # null stands for a member left out, never for an address inside one
 # Parser differentials: every reader must take the same values from one envelope.
 case_env accept-case-variant-key "{$H,\"sent_at\":\"$NOW\",\"msg_id\":\"$MSG_ID\",\"body\":\"benign\",\"BODY\":\"evil\"}" "$A" "$B"
 case_env refuse-version-string "{\"v\":\"1\",\"from\":\"%s\",\"to\":\"%s\",\"sent_at\":\"$NOW\",\"msg_id\":\"$MSG_ID\",\"body\":\"hello\"}" "$A" "$B"
@@ -598,7 +599,7 @@ at record-bad-type-another '{"type":"revocation","identity":"%s","revocation_sig
 at record-bad-type-empty '{"type":"","identity":"%s","revocation_signature":"%s"}' "$ID_A" "$REV"
 at record-bad-type-a-number '{"type":1,"identity":"%s","revocation_signature":"%s"}' "$ID_A" "$REV"
 at mailbox-ok '{"identity":"%s","prekey":"%s","prekey_signature":"%s","certificate":"%s","certificate_signature":"%s"}' "$ID_A" "$P1" "$P1S" "$CERT_A" "$CERT_A_SIG"
-at mailbox-ok-an-unknown-member '{"identity":"%s","prekey":"%s","prekey_signature":"%s","certificate":"%s","certificate_signature":"%s","sender_key_types":"ssh-ed25519"}' "$ID_A" "$P1" "$P1S" "$CERT_A" "$CERT_A_SIG"
+at mailbox-ok-an-unknown-member '{"identity":"%s","prekey":"%s","prekey_signature":"%s","certificate":"%s","certificate_signature":"%s","sender_key_types":"ml-dsa-87"}' "$ID_A" "$P1" "$P1S" "$CERT_A" "$CERT_A_SIG"
 at mailbox-ok-revoked-certificates '{"identity":"%s","prekey":"%s","prekey_signature":"%s","certificate":"%s","certificate_signature":"%s","revoked_certificates":"%s","revoked_certificates_signature":"%s"}' "$ID_A" "$P1" "$P1S" "$CERT_A" "$CERT_A_SIG" "$RC" "$RCS" # the revocation of its certificates the server holds, beside the mailbox
 at mailbox-bad-certificate-a-number '{"identity":"%s","prekey":"%s","prekey_signature":"%s","certificate":5,"certificate_signature":"%s"}' "$ID_A" "$P1" "$P1S" "$CERT_A_SIG"
 at mailbox-bad-signature-unpadded '{"identity":"%s","prekey":"%s","prekey_signature":"%s"}' "$ID_A" "$P1" "$NOPAD"
@@ -625,7 +626,7 @@ at problem-bad-code-twice '{"type":"tag:dromas.dev,2026-10-26:errors/revocation_
 at problem-bad-status-a-string '{"status":"404","code":"revocation_not_found"}'
 at problem-bad-status-a-fraction-after-the-code '{"code":"revocation_not_found","status":1.5}' # a reader that kept what it read before the fault would act on the code
 # The members a problem carries beside its words (PROTOCOL.md §11.3), each of its type: a client reads them, never the words
-at problem-ok-members '{"type":"tag:dromas.dev,2026-10-26:errors/rate_limited","title":"Rate limited","status":429,"detail":"this mailbox has sent its 20 messages a day","code":"rate_limited","hint":"wait","limit":20,"quota_id":"sends","subject":"mailbox","count":3,"prekey_serial":2,"certificate_serial":1792000000,"revocation_serial":5,"key_types":["ssh-ed25519",null],"key_type":"ecdsa-sha2-nistp256","param":"prekey_serial"}'
+at problem-ok-members '{"type":"tag:dromas.dev,2026-10-26:errors/rate_limited","title":"Rate limited","status":429,"detail":"this mailbox has sent its 20 messages a day","code":"rate_limited","hint":"wait","limit":20,"quota_id":"sends","subject":"mailbox","count":3,"prekey_serial":2,"certificate_serial":1792000000,"revocation_serial":5,"param":"prekey_serial"}'
 at problem-bad-limit-negative '{"code":"rate_limited","status":429,"limit":-1}'
 at problem-bad-quota-id-a-number '{"code":"rate_limited","status":429,"quota_id":5,"subject":"mailbox"}'
 at problem-bad-subject-an-array '{"code":"rate_limited","status":429,"subject":["mailbox"]}'

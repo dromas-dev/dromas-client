@@ -13,7 +13,7 @@ Each release includes a `dromas` archive for each of the following platforms:
 | NetBSD | x86-64 | `netbsd_amd64` |
 | DragonFly BSD | x86-64 | `dragonfly_amd64` |
 
-Each archive is named `dromas_<version>_<platform>.tar.gz`, for example `dromas_0.6.2_linux_arm64.tar.gz`. For Windows, see [Install on Windows](windows.md). A binary that you install from a release never upgrades, but one from a package repository does: see [Install Dromas](README.md).
+Each archive is named `dromas_<version>_<platform>.tar.gz`, for example `dromas_0.7.1_linux_arm64.tar.gz`. For Windows, see [Install on Windows](windows.md). A binary that you install from a release never upgrades, but one from a package repository does: see [Install Dromas](README.md).
 
 To install the command, follow these steps:
 

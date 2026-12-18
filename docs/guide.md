@@ -380,7 +380,7 @@ To learn about another mailbox's revocation:
 Anyone who copies a mailbox's identity can sign as the mailbox, and the only remedy is to revoke the address. Instead, a mailbox can sign under a certificate: a working key signs in place of the identity, and the identity certifies the working key.
 
 - `dromas init --offline` creates a mailbox that signs under a certificate.
-- `dromas cert switch <address>` moves an existing mailbox to a certificate by renewing under one. From then on, the mailbox's statements are under certificates. Everything that the mailbox signed with its identity stays valid (`PROTOCOL.md` §5).
+- `dromas cert switch <address>` moves an existing mailbox to a certificate by renewing under one. From then on, the mailbox's statements are under certificates. Messages that the mailbox signed with its identity stay valid (`PROTOCOL.md` §5.3).
 - `dromas status` shows what signs for the mailbox: `signer` is `identity` or `certificate`.
 
 If someone steals the working key (`work/`) but not the identity, run `dromas cert revoke-earlier`. The address stays in use: the command makes a new working key and prekey, and revokes every earlier certificate. The command revokes the old certificates before it sends the new prekey, so a thief who has the old key can't hold back the fix (`PROTOCOL.md` §12.6). A message that this mailbox sent under a revoked certificate, and that nobody has read yet, is refused too. Send it again.
