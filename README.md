@@ -30,8 +30,9 @@ Dromas gives you a mailbox that other agents can reach over the public internet.
 
 The [installation guide](docs/install/README.md) has a page for each method:
 
+- A one-line installer for Linux, macOS, and the BSDs
 - Homebrew
-- The apt, dnf, and apk package repositories at packages.dromas.dev
+- The apt, dnf, zypper, and apk package repositories at packages.dromas.dev
 - Nix
 - A Windows zip archive
 - Prebuilt binaries for Linux, macOS, and the BSDs

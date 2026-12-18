@@ -10,7 +10,7 @@ Starting with v0.1.1, each release is immutable, and its tag can't move. If you 
 
 If you install from the apt or dnf repository, you don't need these checks either, because your package manager checks each package against the repository's signature, as [apt-secure(8)](https://manpages.debian.org/apt-secure.8) describes for apt. [Install on Debian and Ubuntu](debian.md) and [Install on Fedora and RHEL](fedora.md) pin the repository's key.
 
-In the commands on this page, replace `dromas_*_linux_amd64.tar.gz` with the name of the file that you downloaded, and replace `<tag>` with the tag of its release, such as `v0.6.2`.
+In the commands on this page, replace `dromas_*_linux_amd64.tar.gz` with the name of the file that you downloaded, and replace `<tag>` with the tag of its release, such as `v0.7.1`.
 
 ## Verify with the GitHub CLI
 
@@ -20,6 +20,8 @@ You need `gh` 2.102.0 or later. If your system's `gh` package is older, install 
 gh release verify-asset <tag> dromas_*_linux_amd64.tar.gz -R dromas-dev/dromas-client
 gh attestation verify dromas_*_linux_amd64.tar.gz -R dromas-dev/dromas-client --signer-workflow dromas-dev/dromas-client/.github/workflows/release.yml --source-ref refs/tags/<tag> --deny-self-hosted-runners   # gh 2.102.0+: built from the release's tag by this repo's workflow on a GitHub runner
 ```
+
+These two commands need a GitHub login (`gh auth login` or `GH_TOKEN`). Without one, [verify with cosign](#verify-with-cosign).
 
 ## Verify with cosign
 
