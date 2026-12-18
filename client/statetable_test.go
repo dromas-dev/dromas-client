@@ -417,11 +417,23 @@ func stateCommands() []stateCommand {
 			if err != nil {
 				return "", err
 			}
-			sig, err := protocol.Sign(holder, r.Certificate)
+			pub, err := os.ReadFile(r.PublicKeyFile)
 			if err != nil {
 				return "", err
 			}
-			p, err := b.InstallCertificate(ctx, sig)
+			work, err := protocol.ParsePublicKey(pub)
+			if err != nil {
+				return "", err
+			}
+			id, err := protocol.NewIdentity(holder.PublicKey())
+			if err != nil {
+				return "", err
+			}
+			cert, err := protocol.NewCertificate(id, holder, work, protocol.SerialAt(e.clock.Now(), r.LowestSerial-1), e.clock.Now(), time.Duration(r.Lifetime)*time.Second)
+			if err != nil {
+				return "", err
+			}
+			p, err := b.InstallCertificate(ctx, cert.Statement(), cert.Signature())
 			if p == nil {
 				return "", err
 			}

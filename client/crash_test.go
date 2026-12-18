@@ -99,13 +99,18 @@ var crashCommands = map[string]func(ctx context.Context, b *client.Mailbox, o cr
 		_, err := b.RequestCertificate(ctx)
 		return err
 	},
-	// The order's To names the file of the certificate to install.
+	// The order's To names the file of the certificate's statement to
+	// install, and To with .sig after it the file of its signature.
 	"cert install": func(ctx context.Context, b *client.Mailbox, o crashOrder) error {
-		line, err := os.ReadFile(o.To)
+		statement, err := os.ReadFile(o.To)
 		if err != nil {
 			return err
 		}
-		_, err = b.InstallCertificate(ctx, line)
+		sig, err := os.ReadFile(o.To + ".sig")
+		if err != nil {
+			return err
+		}
+		_, err = b.InstallCertificate(ctx, statement, sig)
 		return err
 	},
 	"allow": func(ctx context.Context, b *client.Mailbox, o crashOrder) error {

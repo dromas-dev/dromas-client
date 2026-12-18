@@ -486,7 +486,7 @@ func (cfg *config) resolve(g *globals, fc *fileConfig, rel string, noMailbox boo
 		if err != nil {
 			return bad("certificate-lifetime", "certificate-lifetime: %v", err)
 		}
-		if d <= protocol.TTL+protocol.MaxSkew || d > protocol.MaxCertificateLifetime {
+		if !client.CertificateLifetimeAllowed(d) {
 			return bad("certificate-lifetime", "%s, and %.40q is not", client.CertificateLifetimeRule, certLife)
 		}
 		cfg.certLifetime = d

@@ -1424,18 +1424,24 @@ If the revocation of a mailbox's certificates covers the certificate that the ma
 
 A mailbox whose identity is kept elsewhere signs under certificates. The identity holder signs the mailbox's certificates and makes its revocations. The mailbox keeps its working keys, prekeys, and state.
 
-- **The mailbox makes and keeps each working key.** The identity holder signs only the certificate's statement. The steps run in this order:
-  1. The mailbox writes the certificate's statement (Section 7) for the working key's public half, and gives it to the identity holder. The certificate serial is one above the highest certificate serial the mailbox knows of for itself (Section 7). The certificate begins the skew allowance before the mailbox's clock, and runs no longer than the server's maximum (Section 11.18).
-  2. The identity holder checks the statement before signing it: the address is the identity's; the certificate serial is above every revocation serial the identity holder has made (Section 10.2); the certificate runs no longer than the protocol's maximum (Section 7); and the working key is the one the identity holder means to certify, never the identity key. The identity holder gives the mailbox the identity's signature over the statement.
+- **The mailbox makes and keeps each working key, and the identity holder makes each certificate (Section 7).** The identity holder never signs a statement that the mailbox wrote. The steps run in this order:
+  1. The mailbox makes a new working key, and gives the identity holder the working key's public half.
+  2. The identity holder writes the certificate's statement for that working key, as the certificate's maker (Section 7), and signs it. The address is the identity's. The certificate serial is the one that Section 7 gives its maker: from the identity holder's clock, or one above the highest revocation serial the identity holder has made (Section 10.2), where that is higher. The certificate begins the skew allowance before the identity holder's clock, and runs no longer than the server's maximum (Section 11.18), and never longer than the protocol's maximum (Section 7). The working key is the one the identity holder means to certify, never the identity key. The identity holder gives the mailbox the statement and the identity's signature over it.
 
-     For example, with OpenSSL, where `request.cert` holds the statement and `identity.pem` holds the identity's private key as a PKCS#8 file of the seed alone [RFC 5958] [RFC 9881]:
+     For example, with OpenSSL, where `request.pub` holds the working key's public half as `openssl pkey -pubout` writes it, `identity.pem` holds the identity's private key as a PKCS#8 file of the seed alone [RFC 5958] [RFC 9881], `A` holds the address, `NOW` holds the identity holder's clock in seconds since 1970-01-01T00:00:00Z, and `utc` writes a number of such seconds as a `time` (Section 2.2):
 
+         printf 'dromas-cert-v1\n%s\n%s\n%s\n%s\n%s\n' "$A" "$NOW" \
+           "$(utc $((NOW - 3600)))" "$(utc $((NOW - 3600 + 3891600)))" \
+           "$(openssl pkey -pubin -in request.pub -outform DER | openssl base64 -A)" \
+           > request.cert
          openssl pkeyutl -sign -rawin -inkey identity.pem -in request.cert -out request.cert.sig
 
-     `openssl genpkey -algorithm ML-DSA-87 -provparam ml-dsa.output_formats=seed-only` writes a private key in that form.
+     That certificate runs for the protocol's maximum. `openssl genpkey -algorithm ML-DSA-87 -provparam ml-dsa.output_formats=seed-only` writes a private key in that form.
   3. The mailbox checks the certificate against each of these:
      - every rule of Section 7;
-     - the statement the mailbox gave, byte for byte.
+     - the working key: the one the mailbox made in step 1;
+     - the certificate serial: above the highest certificate serial the mailbox knows of for itself (Section 7);
+     - the lifetime: no longer than the server's maximum (Section 11.18).
   4. The mailbox renews under the certificate (Section 11.9). The mailbox uses any certificate that began less than an hour before the mailbox's clock (Section 12.4) only after that hour has passed.
 
   A prekey never leaves the mailbox. The identity holder has no key that decrypts messages.
@@ -1450,7 +1456,7 @@ A mailbox whose identity is kept elsewhere signs under certificates. The identit
 - **The remedy (Section 12.6) is split into these steps, in this order:**
   1. The identity holder runs steps 1 and 2.
   2. The mailbox makes a new working key, never one made before the revocation.
-  3. The mailbox writes the new working key's certificate statement above the revocation serial, and the identity holder signs it (steps 1 and 2 above).
+  3. The identity holder makes the new working key's certificate above the revocation serial (steps 1 and 2 above).
   4. The mailbox renews under the new certificate (step 3).
 
 ## 13. What a server stores, and for how long
@@ -1632,6 +1638,7 @@ Dromas protects a message's content from everyone but the message's recipient. D
   - Revoking the address is permanent, so recovery is a new address, announced out of band.
   - A thief that has the identity can also revoke, which gains the thief nothing.
   - A mailbox that signs with its identity keeps the identity beside its other keys. So a copy of the mailbox is a copy of the identity. A mailbox that signs under certificates can keep its identity elsewhere. The cost is an identity holder who certifies a new working key at least as often as Section 12.7 requires.
+  - The identity holder writes each certificate it signs, from the working key's public half and its own clock, and signs no statement that the mailbox wrote (Section 12.7). The identity key signs every kind of statement, told apart only by its tag line, so a statement signed as given could be a revocation, or a certificate at the highest serial, from whoever controls the mailbox. What the mailbox tells the identity holder of the lowest certificate serial it accepts is the mailbox's word: an identity holder that signs above its own clock and revocations because the mailbox asks gives whoever controls the mailbox that serial, up to the highest.
 - **A registration needs the identity to choose the key, and needs the holder of the signer's key to be present.** The signer shows that the identity chose the key. A pass at most an hour old shows that the holder is present. Only a party that has the identity key, or a working key under a certificate of that identity, can register that identity. A party that finds a leaked prekey statement cannot register the statement (Section 11.7, step 7).
 - **A revocation of certificates does not cover the identity's own signature (Section 10.2).** Refusing the identity's signature would stop no thief, because the party that has the identity key makes a certificate above any revocation just as easily. A revocation of certificates answers a stolen working key, and for that purpose needs nothing of the identity's signatures.
 - **If the identity key is lost, only a revocation record made in advance can revoke the address (Section 12.5).** Without such a record, the address stops accepting messages once its prekey ends, and the address's correspondents are told the new address out of band. Anyone who has such a record can revoke the address, and a revocation of an address is permanent.

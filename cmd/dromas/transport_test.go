@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/mldsa"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"github.com/dromas-dev/dromas-client/client"
 	"github.com/dromas-dev/dromas-client/internal/fakeserver"
 	"github.com/dromas-dev/dromas-client/internal/forge"
+	"github.com/dromas-dev/dromas-client/protocol"
 	"github.com/spf13/cobra"
 )
 
@@ -311,6 +313,23 @@ func TestNoRouteOfACommandFollowsARedirect(t *testing.T) {
 		}
 		srv.SetMiddle(nil)
 	}
+	// workingKeyFile is cert sign's command line: b's identity key file, and
+	// the public key file of a new working key.
+	workingKeyFile := func(_, b *client.Mailbox) []string {
+		key, err := mldsa.GenerateKey(mldsa.MLDSA87())
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub, err := protocol.MarshalPublicKey(key.PublicKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(t.TempDir(), "request.pub")
+		if err := os.WriteFile(file, pub, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return []string{"--identity-file", b.Path("identity"), file}
+	}
 	ways := map[string][]run{
 		"dromas init":                 {{fresh: true}},
 		"dromas addr":                 {{none: "it prints the address the mailbox keeps"}},
@@ -338,6 +357,7 @@ func TestNoRouteOfACommandFollowsARedirect(t *testing.T) {
 		"dromas prekey lifetime":      {{none: "it prints the lifetime the configuration sets"}},
 		"dromas cert switch":          {{args: toB}},
 		"dromas cert request":         {{working: true}},
+		"dromas cert sign":            {{none: "it reads the identity key file and a public key file, and writes the certificate beside the latter", args: workingKeyFile}},
 		"dromas cert install":         {{notRun: "it needs a certificate that an identity kept elsewhere made"}},
 		"dromas cert revoke-earlier":  {{working: true}},
 		"dromas cert publish-revoked": {{notRun: "it needs a revocation of certificates that an identity kept elsewhere signed"}},

@@ -81,20 +81,21 @@ dromas recv renews the prekey once it is a day old, so run recv at least every
 %s and the mailbox never lapses. dromas prekey lifetime --help says how often
 to run recv for a shorter lifetime.`, protocol.PrekeyLifetime/(24*time.Hour), formatTime(client.RecvWithin(protocol.PrekeyLifetime))),
 			e.renewCmd(), e.lifetimeCmd()),
-		e.group("cert", "this mailbox's certificates: switch, request, install, revoke-earlier, publish-revoked",
+		e.group("cert", "this mailbox's certificates: switch, request, sign, install, revoke-earlier, publish-revoked",
 			`A mailbox's identity signs what the mailbox says, unless the mailbox was created
 with dromas init --offline or switched with dromas cert switch. Then the
 identity certifies a working key with each prekey, and the working key signs.
 
 The identity can be kept on another machine. The mailbox then renews under the
-certificate it holds, and dromas cert request and dromas cert install get each
-new certificate from the identity's holder.
+certificate it holds: dromas cert request makes each new working key, dromas
+cert sign certifies it where the identity is kept, and dromas cert install
+takes the certificate.
 
 If a mailbox's working key may have been stolen, revoke every certificate before
 a new one with dromas cert revoke-earlier: the address continues. A copy of the
 whole mailbox directory holds the identity too, and then the remedy is to revoke
 the address.`,
-			e.switchCmd(), e.requestCmd(), e.installCmd(), e.revokeEarlierCmd(), e.publishRevokedCmd()),
+			e.switchCmd(), e.requestCmd(), e.signCmd(), e.installCmd(), e.revokeEarlierCmd(), e.publishRevokedCmd()),
 		e.group("account", "the account that can lift this mailbox's limits: join, leave",
 			`An account can lift the limits of the mailboxes in it. The account's holder
 gives you an adopt key, which puts a mailbox in the account.`,
@@ -1403,16 +1404,16 @@ func (e *cli) remedied(own protocol.Address, r *client.Remedy, err error) error 
 
 func (e *cli) requestCmd() *cobra.Command {
 	return command("request", "make a new working key for the identity's holder to certify",
-		fmt.Sprintf(`Make a new working key and the statement of its certificate, and print the
-request: one "certificate_request" line. Save the line's certificate, decoded
-from base64, as request.cert in the directory of the identity key file, run
-the line's command there, with the key file's own name in place of identity,
-and bring the signature it writes, request.cert.sig, back to dromas cert
-install. The command needs OpenSSL 3.5 or later.
+		fmt.Sprintf(`Make a new working key, and print the request: one "certificate_request" line.
+Carry the working key's public key file, which the line names as
+public_key_file, to the machine where the identity is kept, and certify it
+there with dromas cert sign. Bring the two files that command writes,
+request.cert and request.cert.sig, back to dromas cert install.
 
-The certificate's serial is at least the request's lowest_serial, and the
-certificate runs for max_certificate_lifetime_seconds. A request made later
-replaces this one.
+The line's lowest_serial and max_certificate_lifetime_seconds say what dromas
+cert install accepts: a certificate serial at least lowest_serial, and a
+certificate that runs no longer than max_certificate_lifetime_seconds. A
+request made later replaces this one.
 
 The mailbox renews under the certificate it holds until then. Give it the next
 certificate before its current one has %d days left, because no message is
@@ -1435,28 +1436,98 @@ certificate_signs_messages_until.`, protocol.TTL/(24*time.Hour)),
 		})
 }
 
+func (e *cli) signCmd() *cobra.Command {
+	var serial uint64
+	var lifetime string
+	c := command("sign --identity-file <file> <public key file>", "certify a working key with the identity, where the identity is kept",
+		fmt.Sprintf(`Certify the working key in the public key file, the request.pub that dromas
+cert request names, with the identity key file that --identity-file names, and
+print a "certificate_signed" line. Run it on the machine where the identity is
+kept: it needs no mailbox, no config file and no server, so --identity-file is
+required. A key file wrapped by age -p asks for its passphrase.
+
+The command writes the certificate beside the public key file, as request.cert
+and request.cert.sig for request.pub: dromas cert install takes the two files.
+The certificate is for the address of the identity, numbered by this machine's
+clock, in seconds since 1970, and begins an hour before this machine's clock.
+It runs for %s, or for --lifetime.
+
+The certificate_request line gives lowest_serial, the lowest serial that
+dromas cert install accepts, and max_certificate_lifetime_seconds, the longest
+a certificate runs that the mailbox's server accepts. Where the clock gives a
+lower serial, --serial sets it, and where the server accepts less, --lifetime
+does. Serials are clock readings, so a lowest_serial far above this machine's
+clock means a certificate or revocation was numbered by a clock that ran
+ahead, or that someone else controls the mailbox: find out which before you
+sign at that serial.`, formatTime(protocol.MaxCertificateLifetime)),
+		checked(nargs(1, 1), func(c *cobra.Command, _ []string) error {
+			if e.flags.identityFile == "" {
+				return wrong(c, "%s takes the identity key file as --identity-file", c.CommandPath())
+			}
+			if c.Flags().Changed("serial") && (serial == 0 || serial > protocol.MaxSerial) {
+				return wrong(c, "--serial is a certificate serial, from 1 to %d", uint64(protocol.MaxSerial))
+			}
+			if c.Flags().Changed("lifetime") {
+				d, err := parseTime(lifetime)
+				if err != nil {
+					return wrong(c, "--lifetime: %v", err)
+				}
+				if !client.CertificateLifetimeAllowed(d) {
+					return wrong(c, "--lifetime: %s, and %.40q is not", client.CertificateLifetimeRule, lifetime)
+				}
+			}
+			return nil
+		}), func(c *cobra.Command, args []string) error {
+			identity, err := expand(e.flags.identityFile, "")
+			if err != nil {
+				return err
+			}
+			var life time.Duration
+			if c.Flags().Changed("lifetime") {
+				life, _ = parseTime(lifetime)
+			}
+			r, err := client.Certify(client.CertifyOptions{IdentityFile: identity, PublicKeyFile: args[0], Serial: serial, Lifetime: life, Now: e.opt.Now, Passphrase: e.passphrase})
+			if err != nil {
+				return err
+			}
+			cert := r.Certificate
+			return e.out(line("certificate_signed", "address", r.Address, "certificate_serial", cert.Serial(),
+				"certificate_not_before", cert.NotBefore().UTC().Format(protocol.TimeLayout), "certificate_not_after", cert.NotAfter().UTC().Format(protocol.TimeLayout),
+				"certificate_file", r.StatementFile, "signature_file", r.SignatureFile))
+		})
+	c.Flags().Uint64Var(&serial, "serial", 0, "the certificate's `serial`, in place of this machine's clock in seconds since 1970")
+	c.Flags().StringVar(&lifetime, "lifetime", "", "how long the certificate is valid (valid before minus valid after): a `time` above 7d1h and at most 45d1h, as in 30d; --certificate-lifetime and $DROMAS_CERTIFICATE_LIFETIME do not set it")
+	return c
+}
+
 func (e *cli) installCmd() *cobra.Command {
-	return command("install <file>", "check the certificate of the last request, and renew under it",
-		`Check the signature in the file, as openssl pkeyutl writes one when the
-request's command signs the certificate of the request dromas cert request
-printed last, and publish a new prekey under that certificate. The certificate is checked by every rule a
-verifier holds it to, for this mailbox's working key, at a serial no lower than
-the request's.
+	return command("install <certificate file> <signature file>", "check a certificate of the last request's working key, and renew under it",
+		`Check the certificate in the two files, its statement and the identity's
+signature over it, as dromas cert sign writes them for the working key of the
+request dromas cert request printed last, and publish a new prekey under that
+certificate. The certificate is checked by every rule a verifier holds it to,
+for this mailbox's address and the request's working key, at a serial no lower
+than the request's lowest_serial, and for a lifetime no longer than the
+server's maximum.
 
 A certificate that began less than an hour ago is refused until that hour has
 passed. A certificate is refused, too, where the identity has revoked
 certificates since the request was made, wherever the revocation was
 published: make a new request then.`,
-		nargs(1, 1), func(c *cobra.Command, args []string) error {
+		nargs(2, 2), func(c *cobra.Command, args []string) error {
 			b, err := e.mailbox()
 			if err != nil {
 				return err
 			}
-			sig, err := readSmall(args[0])
+			statement, err := readSmall(args[0])
 			if err != nil {
 				return err
 			}
-			p, err := b.InstallCertificate(c.Context(), sig)
+			sig, err := readSmall(args[1])
+			if err != nil {
+				return err
+			}
+			p, err := b.InstallCertificate(c.Context(), statement, sig)
 			if p != nil {
 				if werr := e.out(prekey(p)); werr != nil {
 					return werr
@@ -1467,10 +1538,12 @@ published: make a new request then.`,
 }
 
 // maxCertificateFile is the most bytes dromas cert install reads of a
-// signature file: a signature of any key type is far below it.
+// certificate's statement or signature: either of any key type is far below
+// it.
 const maxCertificateFile = 64 << 10
 
-// readSmall reads a signature file the caller named, up to maxCertificateFile.
+// readSmall reads a certificate's file the caller named, up to
+// maxCertificateFile.
 func readSmall(name string) ([]byte, error) {
 	f, err := os.Open(name) //nolint:gosec // a file the caller named
 	if err != nil {
@@ -1482,7 +1555,7 @@ func readSmall(name string) ([]byte, error) {
 		return nil, err
 	}
 	if len(data) > maxCertificateFile {
-		return nil, fmt.Errorf("the file is longer than %d bytes, and a signature as openssl pkeyutl -sign writes one is far shorter", maxCertificateFile)
+		return nil, fmt.Errorf("the file %s is longer than %d bytes, and a certificate's statement or signature is far shorter", name, maxCertificateFile)
 	}
 	return data, nil
 }

@@ -135,11 +135,19 @@ func (b *Mailbox) unlockIdentity() (*mldsa.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseKeyFile(file, raw, b.unwrapIdentity)
+}
+
+// parseKeyFile reads the identity key file raw, read from file: held to the
+// access a key file keeps (checkKeyFile), unwrapped by unwrap where age -p
+// wrapped it, and parsed as its seed alone.
+func parseKeyFile(file string, raw []byte, unwrap func(file string, raw []byte) ([]byte, error)) (*mldsa.PrivateKey, error) {
 	if err := checkKeyFile(file); err != nil {
 		return nil, err
 	}
 	if wrapped(raw) {
-		if raw, err = b.unwrapIdentity(file, raw); err != nil {
+		var err error
+		if raw, err = unwrap(file, raw); err != nil {
 			return nil, err
 		}
 		defer clear(raw)
@@ -151,7 +159,18 @@ func (b *Mailbox) unlockIdentity() (*mldsa.PrivateKey, error) {
 	return key, nil
 }
 
-// maxKeyFile is the most bytes of a key file unwrapIdentity reads out of the
+// readIdentityKey reads an identity key file away from any mailbox: held to
+// the access a key file keeps (checkKeyFile), and unwrapped by a passphrase
+// where age -p wrapped it.
+func readIdentityKey(file string, passphrase func(string) ([]byte, error)) (*mldsa.PrivateKey, error) {
+	raw, err := os.ReadFile(file) //nolint:gosec // the key file its owner named
+	if err != nil {
+		return nil, fmt.Errorf("the identity key file: %w", err)
+	}
+	return parseKeyFile(file, raw, func(file string, raw []byte) ([]byte, error) { return unwrapKey(file, raw, passphrase) })
+}
+
+// maxKeyFile is the most bytes of a key file unwrapKey reads out of the
 // file age wrapped it in: a key file is a few hundred bytes.
 const maxKeyFile = 16 << 10
 
@@ -165,11 +184,17 @@ func (b *Mailbox) unwrapIdentity(file string, raw []byte) ([]byte, error) {
 	if !certified {
 		return nil, refuse("the identity key file %s is wrapped by a passphrase, and this mailbox's identity signs what it says, which no passphrase may stand in front of: age -d writes the key file back as it was, or dromas cert switch, run with the key file as it was, moves the mailbox to certificates, under which a wrapped identity certifies each working key", file)
 	}
-	u := b.unlock
-	if u.passphrase == nil {
+	return unwrapKey(file, raw, b.unlock.passphrase)
+}
+
+// unwrapKey reads the key file age -p wrapped, raw, read from file, by a
+// passphrase that passphrase gives (age's scrypt recipient, C2SP age): an
+// [IdentityLockedError] where passphrase is nil or gives none.
+func unwrapKey(file string, raw []byte, passphrase func(file string) ([]byte, error)) ([]byte, error) {
+	if passphrase == nil {
 		return nil, &IdentityLockedError{File: file, Reason: fmt.Sprintf("the key file %s is wrapped by a passphrase", file)}
 	}
-	pass, err := u.passphrase(file)
+	pass, err := passphrase(file)
 	if errors.Is(err, ErrNoPassphrase) {
 		return nil, &IdentityLockedError{File: file, Reason: fmt.Sprintf("the key file %s is wrapped by a passphrase: %v", file, err)}
 	}

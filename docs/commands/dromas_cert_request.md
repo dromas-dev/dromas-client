@@ -4,16 +4,16 @@ make a new working key for the identity's holder to certify
 
 ### Synopsis
 
-Make a new working key and the statement of its certificate, and print the
-request: one "certificate_request" line. Save the line's certificate, decoded
-from base64, as request.cert in the directory of the identity key file, run
-the line's command there, with the key file's own name in place of identity,
-and bring the signature it writes, request.cert.sig, back to dromas cert
-install. The command needs OpenSSL 3.5 or later.
+Make a new working key, and print the request: one "certificate_request" line.
+Carry the working key's public key file, which the line names as
+public_key_file, to the machine where the identity is kept, and certify it
+there with dromas cert sign. Bring the two files that command writes,
+request.cert and request.cert.sig, back to dromas cert install.
 
-The certificate's serial is at least the request's lowest_serial, and the
-certificate runs for max_certificate_lifetime_seconds. A request made later
-replaces this one.
+The line's lowest_serial and max_certificate_lifetime_seconds say what dromas
+cert install accepts: a certificate serial at least lowest_serial, and a
+certificate that runs no longer than max_certificate_lifetime_seconds. A
+request made later replaces this one.
 
 The mailbox renews under the certificate it holds until then. Give it the next
 certificate before its current one has 7 days left, because no message is
@@ -51,5 +51,5 @@ dromas cert request
 
 ### SEE ALSO
 
-* [dromas cert](dromas_cert.md)	 - this mailbox's certificates: switch, request, install, revoke-earlier, publish-revoked
+* [dromas cert](dromas_cert.md)	 - this mailbox's certificates: switch, request, sign, install, revoke-earlier, publish-revoked
 

@@ -280,7 +280,7 @@ func newMailbox(dir string, opt Options) (*Mailbox, error) {
 	if d := opt.PrekeyLifetime; d != 0 && (d < MinPrekeyLifetime || d > protocol.PrekeyLifetime || d%time.Second != 0) {
 		return nil, fmt.Errorf("%v is no prekey lifetime: %s", d, lifetimeRule)
 	}
-	if d := opt.CertificateLifetime; d != 0 && (d <= protocol.TTL+protocol.MaxSkew || d > protocol.MaxCertificateLifetime || d%time.Second != 0) {
+	if d := opt.CertificateLifetime; d != 0 && !CertificateLifetimeAllowed(d) {
 		return nil, fmt.Errorf("%v is no certificate lifetime: %s", d, CertificateLifetimeRule)
 	}
 	b := &Mailbox{dir: dir, layout: opt.Layout.resolved(dir), configFile: opt.ConfigFile, policySet: opt.Policy, prekeyLife: opt.PrekeyLifetime, certLife: opt.CertificateLifetime, unsafeInbox: opt.UnsafeInboxPermissions, unsafeState: opt.UnsafeStatePermissions, base: strings.TrimRight(opt.Base, "/"), http: opt.HTTPClient, now: opt.Now, workingKey: opt.WorkingKey, revocationFile: opt.RevocationFile, waiting: opt.Waiting, slot: make(chan struct{}, 1), unlock: unlocking{passphrase: opt.Passphrase, keep: opt.KeepIdentity}}

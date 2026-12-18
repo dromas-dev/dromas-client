@@ -186,6 +186,12 @@ func (e *cli) environment(c *cobra.Command) error {
 			*set = f.Changed
 		}
 	}
+	// dromas cert sign runs where the identity is kept, with no mailbox and
+	// no config file: it reads only whether a passphrase may be asked.
+	if c.Name() == "sign" && c.Parent().Name() == "cert" {
+		e.cfg = &config{values: map[string]setting{}}
+		return e.cfg.resolveIdentityKey(&e.flags, &fileConfig{})
+	}
 	cfg, err := loadConfig(c, &e.flags, c.Name() == "init" && c.Parent() == c.Root(), none)
 	if err != nil {
 		return err

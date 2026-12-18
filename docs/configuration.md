@@ -143,7 +143,7 @@ How long each new prekey is valid. A shorter lifetime limits how long a stolen p
 - Flag: `--certificate-lifetime`
 - Environment: `DROMAS_CERTIFICATE_LIFETIME`
 
-For a mailbox that signs under a certificate (`dromas init --offline`), how long each certificate that the mailbox makes is valid.
+For a mailbox that signs under a certificate (`dromas init --offline`), how long each certificate that the mailbox makes is valid. A certificate that the identity's holder makes with `dromas cert sign` is valid for that command's `--lifetime` instead.
 
 ### `no-prompt`
 
