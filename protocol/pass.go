@@ -184,7 +184,7 @@ func ParsePass(authorization string) (*Pass, error) {
 	if len(authorization) > MaxPassAuthorization {
 		return nil, fmt.Errorf("%w: it is longer than a pass can be", ErrPass)
 	}
-	values, err := passParams(strings.Trim(authorization, " \t"))
+	values, err := passParams(authorization)
 	if err != nil {
 		return nil, fmt.Errorf(`%w: %s; a pass is %s address="…", rank="…", not_after="…", signature="…"`, ErrPass, err, PassScheme)
 	}

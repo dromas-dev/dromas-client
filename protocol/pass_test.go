@@ -125,16 +125,15 @@ func TestParsePass(t *testing.T) {
 	// What RFC 9110 §11 lets a recipient read is read as the same values
 	// (testdata/vectors/pass/ has each form against a real signature).
 	for name, form := range map[string]string{
-		"the scheme in capitals":      strings.Replace(good, "dromas-pass", "Dromas-Pass", 1),
-		"a name in capitals":          strings.Replace(good, "not_after=", "NOT_AFTER=", 1),
-		"no space after a comma":      strings.Replace(good, `", not_after`, `",not_after`, 1),
-		"another order":               `dromas-pass not_after="2026-10-12T21:40:15Z", rank="1792000000", address="` + a + `", signature="` + sig + `"`,
-		"whitespace around = and ,":   `dromas-pass address =` + "\t" + `"` + a + `" ,rank= "1792000000" ,not_after= "2026-10-12T21:40:15Z"` + "\t,\t" + `signature ="` + sig + `"`,
-		"the rank as a token":         strings.Replace(good, `rank="1792000000"`, `rank=1792000000`, 1),
-		"spaces after the scheme":     strings.Replace(good, "dromas-pass ", "dromas-pass   ", 1),
-		"the address as a token":      strings.Replace(good, `"`+a+`"`, a, 1),
-		"empty list elements":         `dromas-pass , ,address="` + a + `",,rank="1792000000",not_after="2026-10-12T21:40:15Z", signature="` + sig + `",`,
-		"whitespace around the value": " " + good + "\t",
+		"the scheme in capitals":    strings.Replace(good, "dromas-pass", "Dromas-Pass", 1),
+		"a name in capitals":        strings.Replace(good, "not_after=", "NOT_AFTER=", 1),
+		"no space after a comma":    strings.Replace(good, `", not_after`, `",not_after`, 1),
+		"another order":             `dromas-pass not_after="2026-10-12T21:40:15Z", rank="1792000000", address="` + a + `", signature="` + sig + `"`,
+		"whitespace around = and ,": `dromas-pass address =` + "\t" + `"` + a + `" ,rank= "1792000000" ,not_after= "2026-10-12T21:40:15Z"` + "\t,\t" + `signature ="` + sig + `"`,
+		"the rank as a token":       strings.Replace(good, `rank="1792000000"`, `rank=1792000000`, 1),
+		"spaces after the scheme":   strings.Replace(good, "dromas-pass ", "dromas-pass   ", 1),
+		"the address as a token":    strings.Replace(good, `"`+a+`"`, a, 1),
+		"empty list elements":       `dromas-pass , ,address="` + a + `",,rank="1792000000",not_after="2026-10-12T21:40:15Z", signature="` + sig + `",`,
 	} {
 		q, err := ParsePass(form)
 		if err != nil {
