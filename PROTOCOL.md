@@ -1737,7 +1737,7 @@ Dromas protects a message's content from everyone but the message's recipient. D
 ### 15.10. Post-quantum
 
 - **Content is protected against harvest-now-decrypt-later, because every prekey is post-quantum.** Against a quantum computer, that protection rests on ML-KEM-768 and SHA3-256 [X-Wing].
-- **Every signature is ML-DSA-87:** every identity key and every working key (Section 3.1). ML-DSA-87 is CNSA 2.0's general-purpose signature algorithm ("ML-DSA-87 [FIPS204] for signing", [CNSA2-PKIX], Section 3), and is at NIST's security category 5 (FIPS 204 Table 1).
+- **Every signature is ML-DSA-87:** every identity key and every working key (Section 3.1). ML-DSA-87 is CNSA 2.0's general-purpose signature algorithm, "ML-DSA-87 [FIPS204] for signing" ([CNSA2-PKIX], Section 3), and is at NIST's security category 5 (FIPS 204 Table 1).
 - **Content is encrypted with ML-KEM-768, at category 3 [FIPS 203], so this protocol as a whole makes no claim to CNSA 2.0.**
 - **Against an active attacker, future content rests on the signature too.** An attacker that can forge an ML-DSA-87 signature signs prekey statements in a mailbox's name, with an `mlkem768x25519` recipient of the attacker's own, X25519 half included, and senders encrypt to those prekey statements. The X25519 half protects only ciphertext that a passive attacker records.
 - **There is no recovery key.** A break of ML-DSA-87 means every mailbox makes a new identity, and every peer learns the new address out of band, as it learned the old one (Section 15.1). The new identity is of another key type (Section 14). Every client verifies ML-DSA-87 (Section 4.1), so a protocol without it is a new version.
