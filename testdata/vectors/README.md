@@ -122,6 +122,7 @@ Readers are strict about what a loose reader lets through:
 - `refuse-msg-id-newline` ends its `msg_id` with a newline.
 - `refuse-msg-id-grouped-wrongly` has 36 characters and four hyphens, but not in the places that RFC 9562 gives.
 - `refuse-subject-number` has a number where a string goes.
+- `refuse-group-member-null` has `null` among the addresses of `group`: `null` stands for a member left out, never for an address.
 - `refuse-sent-at-second-60` names a second that some date parsers carry into the next minute.
 
 The envelope, including its body, is a JSON text as PROTOCOL.md §3.3 reads one. `accept-body-nested-to-32` is accepted. `refuse-body-nested-to-33`, `refuse-key-twice-in-the-body`, `refuse-nan-in-the-body`, `refuse-leading-zero-in-the-body`, `refuse-noncharacter-in-the-body`, `refuse-above-u10ffff-in-the-body`, and `refuse-byte-order-mark` are refused.

@@ -313,16 +313,23 @@ func OpenEnvelopeRecord(plaintext []byte, signer, me Address) (*Envelope, error)
 		return nil, invalidEnvelope("the envelope has no body")
 	}
 	var w wireEnvelope
+	var group []*Address // a null inside reads as nil, never as an address
 	for key, dst := range map[string]any{
 		"from": &w.From, "to": &w.To, "sent_at": &w.SentAt, "msg_id": &w.MsgID,
 		"subject": &w.Subject, "in_reply_to": &w.InReplyTo, "supersedes": &w.Supersedes, "identity": &w.Identity,
-		"certificate": &w.Cert, "certificate_signature": &w.CertSig, "group": &w.Group,
+		"certificate": &w.Cert, "certificate_signature": &w.CertSig, "group": &group,
 	} {
 		if raw, ok := fields[key]; ok {
 			if err := jsonv2.Unmarshal(raw, dst); err != nil {
 				return nil, invalidEnvelope("the envelope is malformed: its " + key + " is not what that field holds")
 			}
 		}
+	}
+	for _, a := range group {
+		if a == nil {
+			return nil, invalidEnvelope("the envelope is malformed: its group is not what that field holds")
+		}
+		w.Group = append(w.Group, *a)
 	}
 	w.Body = fields["body"]
 	// v is an integer member, read as every one is (PROTOCOL.md §3.3): digits
