@@ -13,7 +13,7 @@
 // rotating-keys-dir for work/, prekeys/ and tls-ticket, inbox-dir for inbox/ alone, and
 // identity-file for the identity. The base directory is never split:
 //
-//	identity, identity.pub     the identity key, ML-DSA-87: its seed as PKCS #8 PEM, and its public key as PEM; back it up. identity may be wrapped by age -p where the mailbox is under certificates (client/identitykey.go), or kept on another machine that certifies each working key (client/certrequest.go). It signs certificates and revocations, and what the mailbox says until it has published a statement under a certificate (init --offline, cert switch; client/signer.go)
+//	identity, identity.pub     the identity key, ML-DSA-87: its seed as PKCS #8 PEM, and its public key as PEM; back it up. identity may be wrapped by age -p where the mailbox is under certificates (client/identitykey.go), or kept on another machine that certifies each working key (client/certsign.go; the mailbox's side: client/certrequest.go). It signs certificates and revocations, and what the mailbox says until it has published a statement under a certificate (init --offline, cert switch; client/signer.go)
 //	identity.doc, address      the identity document and its SHA-384, the address
 //	work/<serial>              working keys, each with its public key (.pub), its certificate statement (.cert) and the identity's signature of it (.cert.sig): they sign what the mailbox says; no backup needed, since a restored mailbox makes new ones
 //	work/request               the working key of the last certificate request, with its public key (.pub), which its identity holder certifies, until its certificate is installed: dromas cert request makes them, for an identity kept elsewhere

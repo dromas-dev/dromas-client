@@ -135,11 +135,19 @@ func (b *Mailbox) unlockIdentity() (*mldsa.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseKeyFile(file, raw, b.unwrapIdentity)
+}
+
+// parseKeyFile reads the identity key file raw, read from file: held to the
+// access a key file keeps (checkKeyFile), unwrapped by unwrap where age -p
+// wrapped it, and parsed as its seed alone.
+func parseKeyFile(file string, raw []byte, unwrap func(file string, raw []byte) ([]byte, error)) (*mldsa.PrivateKey, error) {
 	if err := checkKeyFile(file); err != nil {
 		return nil, err
 	}
 	if wrapped(raw) {
-		if raw, err = b.unwrapIdentity(file, raw); err != nil {
+		var err error
+		if raw, err = unwrap(file, raw); err != nil {
 			return nil, err
 		}
 		defer clear(raw)
@@ -159,20 +167,7 @@ func readIdentityKey(file string, passphrase func(string) ([]byte, error)) (*mld
 	if err != nil {
 		return nil, fmt.Errorf("the identity key file: %w", err)
 	}
-	if err := checkKeyFile(file); err != nil {
-		return nil, err
-	}
-	if wrapped(raw) {
-		if raw, err = unwrapKey(file, raw, passphrase); err != nil {
-			return nil, err
-		}
-		defer clear(raw)
-	}
-	key, err := protocol.ParseKey(raw)
-	if err != nil {
-		return nil, fmt.Errorf("the identity key file %s: %w", file, err)
-	}
-	return key, nil
+	return parseKeyFile(file, raw, func(file string, raw []byte) ([]byte, error) { return unwrapKey(file, raw, passphrase) })
 }
 
 // maxKeyFile is the most bytes of a key file unwrapKey reads out of the

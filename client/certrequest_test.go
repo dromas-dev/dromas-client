@@ -204,7 +204,8 @@ func TestTheCertificateCertifyMakesFromTheRequestInstalls(t *testing.T) {
 }
 
 // Certify certifies only an ML-DSA-87 working key that is not the identity's,
-// for a lifetime the protocol allows, and writes nothing where it refuses.
+// for a lifetime CertificateLifetimeRule allows and a serial the protocol
+// allows, and writes nothing where it refuses.
 func TestCertifyRefusesWhatNoCertificateMayCertify(t *testing.T) {
 	t.Parallel()
 	holder, err := mldsa.GenerateKey(mldsa.MLDSA87())
@@ -220,14 +221,17 @@ func TestCertifyRefusesWhatNoCertificateMayCertify(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
-		name string
-		key  *mldsa.PublicKey
-		life time.Duration
-		want string
+		name   string
+		key    *mldsa.PublicKey
+		life   time.Duration
+		serial uint64
+		want   string
 	}{
-		{"the identity key", holder.PublicKey(), 0, "the identity's own key"},
-		{"an ML-DSA-65 key", other.PublicKey(), 0, "another type than ML-DSA-87"},
-		{"longer than the protocol's maximum", work.PublicKey(), protocol.MaxCertificateLifetime + time.Second, "at most 45 days"},
+		{"the identity key", holder.PublicKey(), 0, 0, "the identity's own key"},
+		{"an ML-DSA-65 key", other.PublicKey(), 0, 0, "another type than ML-DSA-87"},
+		{"longer than the protocol's maximum", work.PublicKey(), protocol.MaxCertificateLifetime + time.Second, 0, "at most 45 days"},
+		{"too short to sign messages", work.PublicKey(), protocol.TTL + protocol.MaxSkew, 0, "more than 7 days and an hour"},
+		{"a serial above 2^53 - 1", work.PublicKey(), 0, protocol.MaxSerial + 1, "serial is not from 1 to 2^53"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -247,7 +251,7 @@ func TestCertifyRefusesWhatNoCertificateMayCertify(t *testing.T) {
 			if err := os.WriteFile(pub, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			got, err := client.Certify(client.CertifyOptions{IdentityFile: identity, PublicKeyFile: pub, Lifetime: c.life})
+			got, err := client.Certify(client.CertifyOptions{IdentityFile: identity, PublicKeyFile: pub, Lifetime: c.life, Serial: c.serial})
 			if got != nil || err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("Certify: %+v, %v; want a refusal saying %q", got, err, c.want)
 			}

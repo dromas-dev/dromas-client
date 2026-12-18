@@ -233,7 +233,7 @@ func (b *Mailbox) InstallCertificate(ctx context.Context, statement, sig []byte)
 		}
 		life, err := b.serverCertificateLifetime(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("the certificate is not checked or kept: %w", err)
+			return nil, fmt.Errorf("the certificate is not checked or kept, and dromas cert install runs again with the same files once the server answers: %w", err)
 		}
 		cert, err := b.checkInstalled(statement, sig, life)
 		if err != nil {
@@ -310,7 +310,7 @@ func (b *Mailbox) checkInstalled(statement, sig []byte, life time.Duration) (*pr
 		return nil, refuse("the certificate certifies another key than the request's working key, %s.pub: dromas cert sign certifies that file", stem)
 	}
 	if cert.Serial() < req.Lowest {
-		return nil, refuse("the certificate's serial is %d, below %d, the lowest serial this mailbox's request accepts: dromas cert sign --serial %d sets the serial", cert.Serial(), req.Lowest, req.Lowest)
+		return nil, refuse("the certificate's serial is %d, below %d, the lowest serial this mailbox's request accepts. Serials are clock readings, so a lowest serial far above the holder's clock means a certificate or revocation was numbered by a clock that ran ahead, or that someone else controls this mailbox: find out which before the holder signs at that serial with dromas cert sign --serial", cert.Serial(), req.Lowest)
 	}
 	if cert.Lifetime() > life {
 		return nil, refuse("the certificate runs %d seconds, longer than %d, the longest this mailbox's server takes: dromas cert sign --lifetime sets how long it runs", int64(cert.Lifetime()/time.Second), int64(life/time.Second))

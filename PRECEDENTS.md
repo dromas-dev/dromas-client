@@ -77,10 +77,11 @@ Each design decision of Dromas beside the standards and deployed systems that ma
 - The maximum is Let's Encrypt's 45-day end state, enforced at every verifier as Apple's: a hostile server cannot stretch a stolen key's life.
 - Judged at the verifier's clock, as X.509 path validation, where MLS only RECOMMENDS the lifetime check on a LeafNode it receives (RFC 9420 §7.3) and Sigstore judges the signing time (read 2026-11-24): no timestamp authority is in the protocol, and `sent_at` is the signer's word (§12.3 check 6).
 - A working key is ML-DSA-87, its identity's type (§4.1, §7): one verifier serves both.
+- The mailbox makes the working key and gives the identity's holder its public half, where `tor --keygen` makes the signing key on the master key's side: so the working key never leaves the mailbox, as `ssh-keygen -s` certifies a public key (§12.7).
 - The certificate is a statement of six lines that the identity signs (§7), the form of every other signed object here, not an OpenSSH certificate: OpenSSH has no pure ML-DSA key type (§ Signatures).
 
 **Rejected:**
-- The mailbox writing the statement for an identity kept elsewhere to sign as given: in each system above the signer's own tool makes the certificate, and a statement signed as given lets whoever holds the mailbox choose the serial and the dates, or hand over another kind of statement under the same key.
+- The mailbox writing the statement for an identity kept elsewhere to sign as given: in OpenSSH, OpenSSL, GnuPG and Tor the signer's own tool makes the certificate, and a statement signed as given lets whoever holds the mailbox choose the serial and the dates, or hand over another kind of statement under the same key.
 - An X.509 certificate, which RFC 9881 defines for ML-DSA ([RFC 9881](https://www.rfc-editor.org/rfc/rfc9881) §2, read 2026-12-16): every verifier would parse an ASN.1 structure with optional fields and extensions ([RFC 5280](https://www.rfc-editor.org/rfc/rfc5280) §4.1, read 2026-12-16) to certify one key for one address.
 
 ### Certificate serials

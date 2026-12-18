@@ -20,7 +20,10 @@ The certificate_request line gives lowest_serial, the lowest serial that
 dromas cert install accepts, and max_certificate_lifetime_seconds, the longest
 a certificate runs that the mailbox's server accepts. Where the clock gives a
 lower serial, --serial sets it, and where the server accepts less, --lifetime
-does.
+does. Serials are clock readings, so a lowest_serial far above this machine's
+clock means a certificate or revocation was numbered by a clock that ran
+ahead, or that someone else controls the mailbox: find out which before you
+sign at that serial.
 
 ```
 dromas cert sign --identity-file <file> <public key file>
@@ -30,7 +33,7 @@ dromas cert sign --identity-file <file> <public key file>
 
 ```
       --help[=true|false]   print this help, and run nothing
-      --lifetime time       how long the certificate is valid (valid before minus valid after): a time above 7d1h and at most 45d1h, as in 30d
+      --lifetime time       how long the certificate is valid (valid before minus valid after): a time above 7d1h and at most 45d1h, as in 30d; --certificate-lifetime and $DROMAS_CERTIFICATE_LIFETIME do not set it
       --serial serial       the certificate's serial, in place of this machine's clock in seconds since 1970
 ```
 

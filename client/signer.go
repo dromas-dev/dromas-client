@@ -149,6 +149,12 @@ func noRoom(most time.Duration) error {
 // (Options.CertificateLifetime).
 const CertificateLifetimeRule = "a certificate lifetime is more than 7 days and an hour (the 7 days a message may wait, and the hour a certificate begins early) and at most 45 days and an hour, in whole seconds"
 
+// CertificateLifetimeAllowed reports whether d is a certificate lifetime that
+// [CertificateLifetimeRule] allows: the one copy of that rule.
+func CertificateLifetimeAllowed(d time.Duration) bool {
+	return d > protocol.TTL+protocol.MaxSkew && d <= protocol.MaxCertificateLifetime && d%time.Second == 0
+}
+
 // certificateLifetime is how long a certificate this mailbox makes runs: the
 // least of the longest its server takes (serverCertificateLifetime) and the
 // owner's Options.CertificateLifetime, and never past protocol.LastDate.
@@ -173,21 +179,17 @@ func (b *Mailbox) certificateLifetime(ctx context.Context) (time.Duration, error
 // serverCertificateLifetime is the longest a certificate this mailbox's
 // server takes runs: the least of protocol.MaxCertificateLifetime, which
 // every verifier holds a certificate to (PROTOCOL.md §5.2), and
-// max_certificate_lifetime_seconds in its document (§11.18), read once a
-// command. A server that serves more than protocol.MaxCertificateLifetime
+// max_certificate_lifetime_seconds in its document (§11.18). A server that serves more than protocol.MaxCertificateLifetime
 // gets no more, and one that names none names 0, under which no certificate
 // is made. A maximum that leaves no room to sign messages, the TTL and the
 // hour a certificate begins before it is made, refuses the certificate
 // (noRoom).
 func (b *Mailbox) serverCertificateLifetime(ctx context.Context) (time.Duration, error) {
-	if b.serverLifetime > 0 {
-		return b.serverLifetime, nil
-	}
 	var d struct { // the one member read; every other, of any form, is ignored (RFC 7493 §4.2)
 		MaxCertificateLifetime uint64 `json:"max_certificate_lifetime_seconds"`
 	}
 	if _, err := b.call(ctx, http.MethodGet, protocol.DocumentPath, nil, nil, &d); err != nil {
-		return 0, fmt.Errorf("this mailbox's server's document could not be read, so no certificate is made: a certificate runs for the longest the server takes, which the document names: %w", err)
+		return 0, fmt.Errorf("this mailbox's server's document, which names the longest certificate the server takes, could not be read: %w", err)
 	}
 	life := protocol.MaxCertificateLifetime
 	if d.MaxCertificateLifetime < uint64(life/time.Second) {
@@ -196,7 +198,6 @@ func (b *Mailbox) serverCertificateLifetime(ctx context.Context) (time.Duration,
 	if life <= protocol.TTL+protocol.MaxSkew {
 		return 0, noRoom(life)
 	}
-	b.serverLifetime = life
 	return life, nil
 }
 

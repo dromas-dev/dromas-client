@@ -64,8 +64,9 @@ type Certified struct {
 // certificate is checked by every rule of §7 before anything is written.
 //
 // It refuses a working key that is the identity key, or not an ML-DSA-87
-// key (mldsa87-spki, PROTOCOL.md §4.1), a serial above protocol.MaxSerial,
-// and a lifetime that breaks [CertificateLifetimeRule].
+// key (mldsa87-spki, PROTOCOL.md §4.1), and a lifetime that breaks
+// [CertificateLifetimeRule]; protocol.CheckCertificate refuses a serial
+// above protocol.MaxSerial.
 func Certify(o CertifyOptions) (*Certified, error) {
 	now := time.Now
 	if o.Now != nil {
@@ -75,11 +76,8 @@ func Certify(o CertifyOptions) (*Certified, error) {
 	if life == 0 {
 		life = protocol.MaxCertificateLifetime
 	}
-	if life <= protocol.TTL+protocol.MaxSkew || life > protocol.MaxCertificateLifetime || life%time.Second != 0 {
+	if !CertificateLifetimeAllowed(life) {
 		return nil, refuse("%s, and %s is not", CertificateLifetimeRule, life)
-	}
-	if o.Serial > protocol.MaxSerial {
-		return nil, refuse("a certificate serial is at most %d, and %d is not", uint64(protocol.MaxSerial), o.Serial)
 	}
 	key, err := readIdentityKey(o.IdentityFile, o.Passphrase)
 	if err != nil {

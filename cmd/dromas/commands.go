@@ -1456,7 +1456,10 @@ The certificate_request line gives lowest_serial, the lowest serial that
 dromas cert install accepts, and max_certificate_lifetime_seconds, the longest
 a certificate runs that the mailbox's server accepts. Where the clock gives a
 lower serial, --serial sets it, and where the server accepts less, --lifetime
-does.`, formatTime(protocol.MaxCertificateLifetime)),
+does. Serials are clock readings, so a lowest_serial far above this machine's
+clock means a certificate or revocation was numbered by a clock that ran
+ahead, or that someone else controls the mailbox: find out which before you
+sign at that serial.`, formatTime(protocol.MaxCertificateLifetime)),
 		checked(nargs(1, 1), func(c *cobra.Command, _ []string) error {
 			if e.flags.identityFile == "" {
 				return wrong(c, "%s takes the identity key file as --identity-file", c.CommandPath())
@@ -1469,7 +1472,7 @@ does.`, formatTime(protocol.MaxCertificateLifetime)),
 				if err != nil {
 					return wrong(c, "--lifetime: %v", err)
 				}
-				if d <= protocol.TTL+protocol.MaxSkew || d > protocol.MaxCertificateLifetime {
+				if !client.CertificateLifetimeAllowed(d) {
 					return wrong(c, "--lifetime: %s, and %.40q is not", client.CertificateLifetimeRule, lifetime)
 				}
 			}
@@ -1493,7 +1496,7 @@ does.`, formatTime(protocol.MaxCertificateLifetime)),
 				"certificate_file", r.StatementFile, "signature_file", r.SignatureFile))
 		})
 	c.Flags().Uint64Var(&serial, "serial", 0, "the certificate's `serial`, in place of this machine's clock in seconds since 1970")
-	c.Flags().StringVar(&lifetime, "lifetime", "", "how long the certificate is valid (valid before minus valid after): a `time` above 7d1h and at most 45d1h, as in 30d")
+	c.Flags().StringVar(&lifetime, "lifetime", "", "how long the certificate is valid (valid before minus valid after): a `time` above 7d1h and at most 45d1h, as in 30d; --certificate-lifetime and $DROMAS_CERTIFICATE_LIFETIME do not set it")
 	return c
 }
 

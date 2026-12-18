@@ -138,7 +138,7 @@ func (e *APIError) words() string {
 		if p.MaxCertificateLifetime != nil && *p.MaxCertificateLifetime <= protocol.MaxInteger {
 			s += fmt.Sprintf(", %d seconds", *p.MaxCertificateLifetime)
 		}
-		return s + ": a certificate this client makes runs for the maximum the server's document names, which may have changed since, so dromas prekey renew makes one again where this mailbox's identity can sign, and otherwise the identity's holder certifies one from dromas cert request"
+		return s + ": a certificate this client makes runs for the maximum the server's document names, which may have changed since, so dromas prekey renew makes one again where this mailbox's identity can sign; where the identity is kept elsewhere, its holder makes one no longer than the server's maximum with dromas cert sign --lifetime, for a new dromas cert request"
 	case protocol.CodeUnsupportedKeyType:
 		return "the server does not register identities of this mailbox's key type: dromas init makes an ML-DSA-87 identity, which every server registers"
 	case protocol.CodeInvalidRecipients:
