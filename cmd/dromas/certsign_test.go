@@ -70,12 +70,17 @@ func TestCertRequestSignInstall(t *testing.T) {
 	// not there is never read.
 	t.Setenv("DROMAS_CONFIG", filepath.Join(t.TempDir(), "none.toml"))
 	out.Reset()
+	signedFrom := clock().Unix()
 	if err := doWith(ctx, opt, "cert sign", []string{"--identity-file", identity, filepath.Join(holder, "request.pub")}, nil, &out, io.Discard); err != nil {
 		t.Fatalf("cert sign: %v: %s", err, out.String())
 	}
+	signedTo := clock().Unix()
 	ls = printed(t, out.String())
 	serial := ls[0]["certificate_serial"]
-	if typesOf(ls) != "certificate_signed" || ls[0]["address"] != b.Address().String() || serial != json.Number(strconv.FormatInt(clock().Unix(), 10)) ||
+	n, err := serial.(json.Number).Int64()
+	// The serial is the holder's clock as cert sign read it, a second that may
+	// have turned while the command ran.
+	if err != nil || n < signedFrom || n > signedTo || typesOf(ls) != "certificate_signed" || ls[0]["address"] != b.Address().String() ||
 		ls[0]["certificate_file"] != filepath.Join(holder, "request.cert") || ls[0]["signature_file"] != filepath.Join(holder, "request.cert.sig") {
 		t.Fatalf("cert sign printed %s", out.String())
 	}
