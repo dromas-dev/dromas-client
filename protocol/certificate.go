@@ -15,8 +15,8 @@ import (
 // A mailbox's identity may certify a working key, and the working key then
 // signs what the mailbox says (PROTOCOL.md §5, §7). A certificate is a
 // statement, certificate-statement, and the identity's signature over it. A
-// certificate's lifetime is its maker's, up to the maximum its server takes;
-// a verifier holds it to its window alone.
+// certificate's lifetime is its maker's, up to MaxCertificateLifetime, which
+// every verifier holds it to.
 
 // CertificateTag is line 1 of every v1 certificate statement.
 const CertificateTag = "dromas-cert-v1"

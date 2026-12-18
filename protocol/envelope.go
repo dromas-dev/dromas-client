@@ -69,7 +69,7 @@ const (
 	RefusedInvalidEnvelope    = "invalid_envelope"      // not UTF-8 JSON, one object with no key twice, version 1, with a body, a msg_id and a sent_at
 	RefusedInvalidIdentity    = "invalid_identity"      // the envelope carries no identity document, or one that breaks its format
 	RefusedKeyType            = "unsupported_key_type"  // the sender's identity, or the working key it certified, is of a key type this client does not verify
-	RefusedInvalidSignature   = "invalid_signature"     // not signed for this mailbox by a working key the sender's identity certified, under a certificate valid now
+	RefusedInvalidSignature   = "invalid_signature"     // not signed for this mailbox by the sender's identity, or by a working key it certified under a certificate valid now
 	RefusedSenderMismatch     = "sender_mismatch"       // its from is not the address of the identity that signed it
 	RefusedRecipientMismatch  = "recipient_mismatch"    // its to is not this mailbox
 	RefusedMessageExpired     = "message_expired"       // its sent_at is older than TTL
@@ -85,8 +85,8 @@ func (e *EnvelopeError) Error() string { return e.Why }
 
 func invalidEnvelope(why string) error { return &EnvelopeError{RefusedInvalidEnvelope, why} }
 
-// Envelope is a message: one line of JSON, which the sender's working key
-// signs. It is encrypted to the recipient's prekey with that signature after
+// Envelope is a message: one line of JSON, which the sender's identity or
+// working key signs. It is encrypted to the recipient's prekey with that signature after
 // it (signed.go), so the server sees neither.
 type Envelope struct {
 	From   Address
