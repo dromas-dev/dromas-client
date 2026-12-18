@@ -1,6 +1,6 @@
 # Dromas v1 test vectors
 
-This directory holds files that any Dromas implementation can check itself against. Stock tools make every file: `generate.sh` uses `bash`, `od`, `base64`, `fold`, `sha256sum`, `openssl` (OpenSSL 3.5 or later, for ML-DSA-87), and `age` and `age-keygen` 1.3 or later. It needs the GNU coreutils: it runs `head -c -1`, which BSD `head` refuses, and it writes the output of `wc -c` into vectors, which BSD `wc` pads with spaces. On every run, `age-keygen` checks the recipient of B's prekey, and `age` decrypts the ciphertext. `age` encrypts the ciphertext only when its file is missing.
+This directory holds files that any Dromas implementation can check itself against. Stock tools make every file: `generate.sh` uses `bash`, `od`, `base64`, `base32`, `fold`, `sha256sum`, `openssl` (OpenSSL 3.5 or later, for ML-DSA-87), and `age` and `age-keygen` 1.3 or later. It needs the GNU coreutils: it runs `head -c -1`, which BSD `head` refuses, and it writes the output of `wc -c` into vectors, which BSD `wc` pads with spaces. On every run, `age-keygen` checks the recipient of B's prekey, and `age` decrypts the ciphertext. `age` encrypts the ciphertext only when its file is missing.
 
 Judge every vector at the time in `now`, with the revocations of certificates that a reader holds (PROTOCOL.md §5.1):
 
@@ -30,7 +30,7 @@ Mailbox A:
 - `identity.doc` and `address`.
 - `work.cert` and `work.cert.sig`: the certificate that A's identity made for A's working key, serial 1791590400. It's valid for 45 days and one hour, starting one hour before `now`.
 - `revoked-certs.txt` and `revoked-certs.sig`: A's revocation of its certificates, signed by the identity itself.
-- The prekey statements `prekey-<serial>.txt`, each with its `.sig`, signed by the working key under that certificate. Each statement therefore names that certificate's serial as the rank of its signer (PROTOCOL.md §6).
+- The prekey statements `prekey-<serial>.txt`, each with its `.txt.sig`, signed by the working key under that certificate. Each statement therefore names that certificate's serial as the rank of its signer (PROTOCOL.md §6).
 - `revoke.txt` and `revoke.sig`: A's revocation of its address, signed by the identity itself.
 - `pass.txt`, `pass.sig`, and `pass.authorization`: a pass under A's certificate, at its serial, for a server that A calls `dromas.example`.
 
@@ -38,7 +38,7 @@ Mailbox A:
 
 ### `b/`
 
-Mailbox B: `identity.doc`, `address`, `work.cert` and `work.cert.sig` (a certificate of B's working key, serial 1791590400), `prekey-1.txt` and its `.sig`, and `pass.txt`, `pass.sig`, and `pass.authorization`. B signs its statement and its pass with the identity itself, at rank 0.
+Mailbox B: `identity.doc`, `address`, `work.cert` and `work.cert.sig` (a certificate of B's working key, serial 1791590400), `prekey-1.txt` and `prekey-1.txt.sig`, and `pass.txt`, `pass.sig`, and `pass.authorization`. B signs its statement and its pass with the identity itself, at rank 0.
 
 **Expected result:** all are valid.
 
@@ -50,7 +50,7 @@ Certificates for mailbox A. Each `cert/<name>.cert` and `cert/<name>.cert.sig` i
 - Each `bad-*` breaks one rule of PROTOCOL.md §7: `bad-another-tag`, `bad-principal-another-mailbox`, `bad-serial-zero`, `bad-serial-above-2-53`, `bad-serial-leading-zero`, `bad-signed-by-b` (B's identity signed it), `bad-certifies-the-identity` (its working key is A's identity key, so the identity's own signature would read as a certificate's), `bad-ended` (it ends at `now`), `bad-not-begun` (it begins a second after `now`), `bad-runs-longer-than-the-maximum` (a second longer than 45 days and one hour), `bad-crlf`, `bad-no-final-newline`, `bad-a-seventh-line`, `bad-valid-after-not-a-time`, `bad-working-key-not-in-one-encoding` (line 6 with a `=` too many), and `bad-signature-flipped` (its signature with a bit flipped). `bad-revoked` breaks none, and its serial is the one A's revocation of certificates runs through.
 - `bad-working-key-of-another-type` certifies an ML-DSA-65 key, a type that this version doesn't define, and that key signs the statement beside it.
 
-**Expected result:** a verifier accepts `ok-begins-now` and refuses each `bad-*`, and the statement under it: `bad-revoked` by the revocation that the reader holds, `bad-ended` and `bad-not-begun` for their dates, `bad-working-key-of-another-type` as a key type that it doesn't support (`unsupported_key_type`), and each other for its form or its signature.
+**Expected result:** a verifier accepts `ok-begins-now` and refuses each `bad-*`, and the statement under it: `bad-revoked` by the revocation that the reader holds, `bad-ended` and `bad-not-begun` for their dates, `bad-working-key-of-another-type` as a key type that it doesn't support (`unsupported_key_type`), and each other for its form or its signature. The statement under `bad-working-key-of-another-type` is refused for its key type or for its signature's length: either is right.
 
 ### `revoke/bad-*.sig`
 
