@@ -154,7 +154,7 @@ func linkIn(t *testing.T, out string) string {
 // bash runs commands after sourcing dromas.sh, with env added.
 func bash(t *testing.T, env []string, commands string) (string, error) {
 	t.Helper()
-	cmd := exec.Command("bash", "-c", ". "+abs(t, "dromas.sh")+"\n"+commands)
+	cmd := newSourced(t, commands)
 	cmd.Env = append(os.Environ(), env...)
 	var out, errs bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errs
