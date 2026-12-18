@@ -772,11 +772,13 @@ func (b *Mailbox) keptAgainst(a protocol.Address, signer *protocol.Signer) (gone
 }
 
 // keptLineOf is the line inbox/ and held/ keep of a delivered envelope, and
-// recv prints: the envelope without its identity document, what nobody sees
+// recv prints: the envelope without its identity document or its certificate
+// and that certificate's signature, which prove nothing once the message's
+// signature is gone, and with what nobody sees
 // escaped (escapeUnseen). keptLine prints a kept file as this line.
 func keptLineOf(env *protocol.Envelope) ([]byte, error) {
 	shown := *env
-	shown.Identity = nil
+	shown.Identity, shown.Certificate, shown.CertificateSignature = nil, nil, nil
 	line, err := shown.Marshal()
 	if err != nil {
 		return nil, err
