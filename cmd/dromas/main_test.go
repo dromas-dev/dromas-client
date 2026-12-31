@@ -1837,8 +1837,9 @@ func TestFlagsAreWrittenWithTwoDashes(t *testing.T) {
 // Help, in every form a git-like tool gives it: dromas help, help
 // <command>, <command> --help, and <group> help. Asked for, it is on stdout
 // and the command succeeds. -h works too, as in docker, and says on stderr
-// that --help is the flag. A bare group, and a command that is not one, are
-// usage errors that name the group's help.
+// that --help is the flag. A bare group prints its help too. A group with only
+// flags after it, and a command that is not one, are usage errors that name the
+// group's help.
 func TestHelp(t *testing.T) {
 	ctx := context.Background()
 	useMailbox(t, t.TempDir())
@@ -1855,8 +1856,8 @@ func TestHelp(t *testing.T) {
 		return out.String(), err
 	}
 	for want, lines := range map[string][]string{
-		"usage: dromas <command> [arguments]\n":               {"help", "--help", "-h"},
-		"usage: dromas peer <command> [arguments]\n":          {"help peer", "peer --help", "peer -h", "peer help"},
+		"usage: dromas <command> [arguments]\n":               {"", "help", "--help", "-h"},
+		"usage: dromas peer <command> [arguments]\n":          {"peer", "help peer", "peer --help", "peer -h", "peer help"},
 		"usage: dromas peer allow [flags] <link, address or":  {"help peer allow", "peer allow --help", "peer allow -h", "peer help allow", "peer allow bob --rebuild -h"},
 		"usage: dromas send [flags] <link, address or alias>": {"help send", "send --help", "send -h", "send bob --help"},
 	} {
@@ -1867,8 +1868,8 @@ func TestHelp(t *testing.T) {
 		}
 	}
 	for line, want := range map[string][2]string{
-		"":                    {"dromas takes a command: dromas --help lists them", "dromas --help"},
-		"peer":                {"dromas peer takes a command: dromas peer --help lists them", "dromas peer --help"},
+		"--nosuch":            {"dromas takes a command: dromas --help lists them", "dromas --help"},
+		"peer --nosuch":       {"dromas peer takes a command: dromas peer --help lists them", "dromas peer --help"},
 		"pear":                {`dromas has no command "pear": did you mean peer?`, "dromas --help"},
 		"peer alow":           {`dromas peer has no command "alow": did you mean allow?`, "dromas peer --help"},
 		"peer alow --rebuild": {`dromas peer has no command "alow": did you mean allow?`, "dromas peer --help"},

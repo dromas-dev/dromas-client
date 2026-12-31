@@ -150,6 +150,7 @@ type cli struct {
 	// ctx is the command's: an interrupt ends it, and so does interrupt.
 	ctx            context.Context
 	interrupt      context.CancelFunc
+	args           []string // the command line, after dromas
 	dir            string
 	opt            client.Options
 	flags          globals
@@ -238,7 +239,7 @@ func runWith(ctx context.Context, opt client.Options, args []string, stdin io.Re
 	}
 	ctx, interrupt := context.WithCancel(ctx)
 	defer interrupt()
-	e := &cli{ctx: ctx, interrupt: interrupt, opt: opt, stdin: stdin, stdout: stdout, stderr: stderr}
+	e := &cli{ctx: ctx, interrupt: interrupt, args: args, opt: opt, stdin: stdin, stdout: stdout, stderr: stderr}
 	// Said once, so that a wait is not read as a hang.
 	e.opt.Waiting = func() {
 		e.say(line("waiting", "reason", "lock", "detail",
@@ -359,8 +360,10 @@ func command(use, short, long string, args cobra.PositionalArgs, run func(*cobra
 	return c
 }
 
-// group makes a command that only holds others. Bare, or followed by a word
-// that names none of them, it is a usage error; "<group> help" is its help.
+// group makes a command that only holds others. Bare, it prints its help, as
+// cobra's own groups, docker's and gh's do (measured 2026-12-31), and as
+// clig.dev asks; "<group> help" is its help too. Followed by flags alone, or by
+// a word that names none of its commands, it is a usage error.
 // Its flags are its commands', so an unknown one is left for the unknown
 // command to be named.
 func (e *cli) group(name, short, long string, cmds ...*cobra.Command) *cobra.Command {
@@ -375,6 +378,8 @@ func (e *cli) group(name, short, long string, cmds ...*cobra.Command) *cobra.Com
 // its own, or with one it does not have.
 func (e *cli) groupRun(c *cobra.Command, args []string) error {
 	switch {
+	case len(e.args) == strings.Count(c.CommandPath(), " "): // the group's own words and nothing else
+		return c.Help()
 	case len(args) == 0:
 		return &usageError{msg: fmt.Sprintf("%s takes a command: %s --help lists them", c.CommandPath(), c.CommandPath()), help: c.CommandPath() + " --help"}
 	case args[0] == "help":
