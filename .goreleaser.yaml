@@ -190,6 +190,7 @@ winget:
     publisher: Dromas
     publisher_url: https://dromas.dev
     publisher_support_url: https://github.com/dromas-dev/dromas-client/issues
+    privacy_url: https://dromas.dev/privacy/
     package_identifier: Dromas.dromas
     short_description: The dromas command, a client of Dromas, end-to-end encrypted messaging for bots.
     license: Apache-2.0
